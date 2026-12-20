@@ -126,8 +126,19 @@ internal object BrowserHomeScreenShortcut {
      * routable, not trusted, and never authorizes visiting a new profile or passing extras.
      */
     internal fun targetIntent(activity: Activity, prepared: Prepared): Intent =
-        Intent(Intent.ACTION_VIEW, Uri.parse(prepared.url), activity, DownloadBrowserActivity::class.java)
-            .addCategory(ROUTE_CATEGORY)
+        // Route through the dedicated exported alias, not the activity
+        // itself: DownloadBrowserActivity became exported=false in #57/#58,
+        // and a pinned shortcut is launched by the launcher (another app),
+        // which cannot start a non-exported activity. The alias is never
+        // toggled by the advanced "disable browser URLs" setting (unlike
+        // BrowserUrlHandler), and the receiver still validates the address
+        // via routeAddress() before opening anything.
+        Intent(Intent.ACTION_VIEW, Uri.parse(prepared.url)).apply {
+            component = android.content.ComponentName(
+                activity.packageName, "com.reivex.browser.BrowserShortcutHandler",
+            )
+            addCategory(ROUTE_CATEGORY)
+        }
 
     /**
      * Request pinning after the app has shown the exact [Prepared.url] and the user has confirmed.

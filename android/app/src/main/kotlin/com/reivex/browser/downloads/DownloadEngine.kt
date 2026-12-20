@@ -935,6 +935,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             output.seek(resume)
             connection.inputStream.use { input ->
                 val buffer=ByteArray(bufferSize)
+                try {
                 while(true) {
                     currentCoroutineContext().ensureActive()
                     val controlNow=android.os.SystemClock.elapsedRealtime()
@@ -945,9 +946,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             externalTrace?.bodySynced()
                             publishProgressivePrefix(progressiveSession,count,total)
                             store.mutate(id) {
-                                it.put("bytes",count)
-                                externalTrace?.save(it)
-                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                                    it.put("bytes",count)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
                             }
                             return false
                         }
@@ -1047,9 +1051,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             output.sync(metadata=false)
                             externalTrace?.bodySynced()
                             store.mutate(id) {
-                                it.put("bytes",count).put("speed",speed)
-                                externalTrace?.save(it)
-                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") == "DOWNLOADING") {
+                                    it.put("bytes",count).put("speed",speed)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
                             }
                             persistedAt=now
                         }
@@ -1057,15 +1064,39 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         previous=count; committedAt=now
                     }
                 }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    // Checkpoints are coalesced to 5 s now; engine
+                    // cancellation (requirement/window/service stop) must
+                    // flush like pause/failure or resume trims up to one
+                    // interval of received bytes. NonCancellable: the row
+                    // write must complete while unwinding.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            output.sync()
+                            store.mutate(id) {
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                                    it.put("bytes", count).put("speed", 0)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
+                            }
+                        }
+                    }
+                    throw cancelled
+                }
             }
             output.sync()
         }
         externalTrace?.bodySynced()
         publishProgressivePrefix(progressiveSession,count,total)
         store.mutate(id) {
-            it.put("bytes",count).put("speed",0)
-            externalTrace?.save(it)
-            progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+            if (it.optLong("generation") == item.generation &&
+                it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                it.put("bytes",count).put("speed",0)
+                externalTrace?.save(it)
+                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+            }
         }
         if(total>=0 && count!=total) {
             onInterrupted()

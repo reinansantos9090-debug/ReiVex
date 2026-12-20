@@ -646,7 +646,10 @@ internal object DownloadSizeProbe {
         withContext(Dispatchers.IO) {
             val conn=DownloadHttp.connect(url,headers,0,null,credentialOrigin=credentialOrigin,
                 connectTimeoutMs=NETWORK_TIMEOUT_MS,readTimeoutMs=NETWORK_TIMEOUT_MS,
-                allowMediaHttpDowngrade=!DownloadNetworkPolicy.isHttps(url),
+                // Manifest probe follows the transfer policy (owner
+                // decision): HTTPS manifest may redirect to an HTTP
+                // playlist; only size estimation reads this response.
+                allowMediaHttpDowngrade=true,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 browserProfileBound=browserProfileBound)
             try {

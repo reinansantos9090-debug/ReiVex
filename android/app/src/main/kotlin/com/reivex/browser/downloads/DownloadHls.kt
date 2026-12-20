@@ -297,8 +297,15 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 if(!force && index<playlist.segments.size &&
                     now-lastPersistedAt<DOWNLOAD_PROGRESS_PERSIST_MILLIS) return
                 out.sync(metadata=false)
-                store.mutate(id){it.put("bytes",count).put("hlsIndex",index).put("speed",speed)
-                    if(index>=3) it.put("hlsEstimatedTotal",(count.toDouble()*playlist.segments.size/index).toLong())}
+                // Coalesced flush can land after pause + link renewal; never
+                // write this attempt's progress into a renewed/queued row.
+                store.mutate(id){
+                    if(it.optLong("generation")==item.generation &&
+                        it.optString("state") in setOf("DOWNLOADING","PAUSED")) {
+                        it.put("bytes",count).put("hlsIndex",index).put("speed",speed)
+                        if(index>=3) it.put("hlsEstimatedTotal",(count.toDouble()*playlist.segments.size/index).toLong())
+                    }
+                }
                 persistedCount=count; persistedIndex=index; lastPersistedAt=now
             }
             val keys=mutableMapOf<String,ByteArray>()

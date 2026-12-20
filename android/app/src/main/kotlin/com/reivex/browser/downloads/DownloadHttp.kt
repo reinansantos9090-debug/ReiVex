@@ -120,7 +120,11 @@ object DownloadHttp {
             var opened: HttpURLConnection? = null
             var returned = false
             try {
-                val crossHostHop = previousHopHost?.let { !target.host.equals(it, true) } ?: derivedCrossHost
+                // Returning to the origin host the user chose is not a new
+                // derived hop: a CDN redirect chain that bounces back to a
+                // LAN NAS/manifest host must not suddenly be SSRF-blocked.
+                val crossHostHop = isCrossHostHop(
+                    origin.host, previousHopHost, target.host, derivedCrossHost)
                 // Pin enforced hops to the validated addresses via OkHttp's
                 // Dns so DNS cannot rebind between check and connect. With a
                 // transfer proxy the proxy resolves names, so only literal
@@ -393,6 +397,19 @@ object DownloadHttp {
      */
     internal fun cdnHeadersAllowed(redirects: Int, derivedCrossHost: Boolean): Boolean =
         redirects == 0 && derivedCrossHost
+
+    /**
+     * Whether a hop must pass the public-address (anti-SSRF) policy: the
+     * initial resource named by a remote document on another host, or a
+     * redirect leaving the previous host. Returning to the origin host the
+     * user chose is exempt, so a CDN chain bouncing back to a LAN
+     * NAS/manifest host is not suddenly blocked.
+     */
+    internal fun isCrossHostHop(
+        originHost: String, previousHopHost: String?, targetHost: String,
+        derivedCrossHost: Boolean,
+    ): Boolean = !targetHost.equals(originHost, true) &&
+        (previousHopHost?.let { !targetHost.equals(it, true) } ?: derivedCrossHost)
 
     /**
      * Some public media CDNs redirect an HTTPS gateway to an HTTP file.

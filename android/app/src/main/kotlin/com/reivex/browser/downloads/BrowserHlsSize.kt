@@ -46,7 +46,10 @@ internal object BrowserHlsSize {
     suspend fun fetchPlaylist(url: String, headers: Map<String, String>, prefixProbe: Boolean,
         cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): Reply? =
         withContext(Dispatchers.IO) {
-            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = false, prefixProbe = prefixProbe,
+            // Playlist discovery follows the same owner decision as the
+            // transfer: an HTTPS master may redirect to / name an HTTP
+            // playlist. Credentials stay origin-scoped in applySessionHeaders.
+            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true, prefixProbe = prefixProbe,
                 cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
                 ?.takeIf { it.text != null }
         }
@@ -112,24 +115,36 @@ internal object BrowserHlsSize {
         val origin = URL(source)
         var endpoint = target
         var previousHost: String? = null
+        val validatedHosts = mutableMapOf<String, List<java.net.InetAddress>>()
         repeat(4) {
             val current = URL(endpoint)
             if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade)) return null
             // Same SSRF rule as the transfer engine: derived/cross-host hops
             // (variant, segment sample, redirect) must be public, pinned to
             // the validated addresses. The playlist the user opened may
-            // itself live on the LAN.
-            val crossHost = previousHost?.let { !current.host.equals(it, true) }
-                ?: !current.host.equals(origin.host, true)
-            val hopClient = if (crossHost) {
-                val pinned = runCatching {
+            // itself live on the LAN, including when a redirect chain
+            // returns to it; a host already validated keeps its pin on
+            // same-host redirects instead of re-resolving unpinned.
+            val crossHost = DownloadHttp.isCrossHostHop(
+                origin.host, previousHost, current.host,
+                derivedCrossHost = !current.host.equals(origin.host, true))
+            var pinned = validatedHosts[current.host.lowercase(java.util.Locale.ROOT)]
+            if (pinned == null && crossHost) {
+                pinned = runCatching {
                     DownloadNetworkPolicy.resolvePublicAddresses(current.host)
                 }.getOrNull() ?: return null
-                client.newBuilder().dns(object : okhttp3.Dns {
-                    override fun lookup(hostname: String) =
-                        if (hostname.equals(current.host, true)) pinned
-                        else DownloadNetworkPolicy.resolvePublicAddresses(hostname)
-                }).build()
+                validatedHosts[current.host.lowercase(java.util.Locale.ROOT)] = pinned
+            }
+            val hopClient = if (pinned != null) {
+                client.newBuilder()
+                    // Every pinned address already passed the public policy,
+                    // so a dead first address may fall through to the next.
+                    .retryOnConnectionFailure(true)
+                    .dns(object : okhttp3.Dns {
+                        override fun lookup(hostname: String) =
+                            if (hostname.equals(current.host, true)) pinned
+                            else DownloadNetworkPolicy.resolvePublicAddresses(hostname)
+                    }).build()
             } else client
             previousHost = current.host
             val builder = Request.Builder().url(DownloadHttp.validateUrl(endpoint).toASCIIString())

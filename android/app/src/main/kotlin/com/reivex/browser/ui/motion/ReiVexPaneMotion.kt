@@ -79,7 +79,7 @@ private fun Activity.paneBackgroundColor(sealBrowserChrome: Boolean = false): In
         Configuration.UI_MODE_NIGHT_YES
     val preferences = ReiVexAppearancePreferences(this)
     val dark = resolveReiVexDarkTheme(preferences.themeMode(), systemDark)
-    if (sealBrowserChrome) return reivexBrowserSealColors(this, dark, preferences.dynamicColors()).background.toArgb()
+    if (sealBrowserChrome) return reivexBrowserSealColors(this, dark).background.toArgb()
     return reivexTonalColorScheme(this, dark, preferences.dynamicColors()).background.toArgb()
 }
 

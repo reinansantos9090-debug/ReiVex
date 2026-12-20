@@ -11,7 +11,7 @@ import org.junit.Test
  * the engine muxes video+audio at the chosen quality, never a silent file. */
 class HlsSeparateAudioTest {
     private val page = "https://page.example/episode"
-    private val masterUrl = "https://cdn.example/show/master.m3u8?token=<redacted>"
+    private val masterUrl = "https://cdn.example/show/master.m3u8?token=m1"
 
     private fun option(url: String, quality: String) = BrowserMediaOption(
         url, page, "player", quality, "hls", "master",
@@ -73,14 +73,14 @@ class HlsSeparateAudioTest {
         #EXTM3U
         #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio",NAME="Português",DEFAULT=YES,URI="audio/pt.m3u8"
         #EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080,AUDIO="audio"
-        1080/video.m3u8?token=<redacted>
+        1080/video.m3u8?token=a1
         #EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720,AUDIO="audio"
-        720/video.m3u8?token=<redacted>
+        720/video.m3u8?token=b1
     """.trimIndent()
 
     @Test fun forcedVariantIsChosenWithItsSeparateAudioTrack() {
         val chosen = HlsAssemblyPlan.chooseVariant(
-            masterText, masterUrl, "https://cdn.example/show/720/video.m3u8?token=<redacted>",
+            masterText, masterUrl, "https://cdn.example/show/720/video.m3u8?token=b1",
         )
         assertEquals(2_000_000L, chosen.bandwidth)
         assertEquals("audio", chosen.audioGroup)
@@ -92,7 +92,7 @@ class HlsSeparateAudioTest {
 
     @Test fun rotatedSignedVariantMatchesUniquePath() {
         val chosen = HlsAssemblyPlan.chooseVariant(
-            masterText, masterUrl, "https://cdn.example/show/720/video.m3u8?token=<redacted>",
+            masterText, masterUrl, "https://cdn.example/show/720/video.m3u8?token=c1",
         )
         assertEquals(2_000_000L, chosen.bandwidth)
     }
@@ -109,10 +109,10 @@ class HlsSeparateAudioTest {
             }
         }
         val ambiguous = masterText + "\n#EXT-X-STREAM-INF:BANDWIDTH=1000000,AUDIO=\"audio\"\n" +
-            "720/video.m3u8?token=<redacted>\n"
+            "720/video.m3u8?token=d1\n"
         try {
             HlsAssemblyPlan.chooseVariant(
-                ambiguous, masterUrl, "https://cdn.example/show/720/video.m3u8?token=<redacted>",
+                ambiguous, masterUrl, "https://cdn.example/show/720/video.m3u8?token=c1",
             )
             fail("Ambiguous rotated variant accepted")
         } catch (_: IllegalStateException) {

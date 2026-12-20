@@ -230,6 +230,22 @@
       </intent-filter>
     </activity-alias>
 
+    <!-- Pinned home-screen site shortcuts are launched by the launcher, so
+         they need an exported entry point now that DownloadBrowserActivity
+         itself is exported=false (#57/#58). Dedicated alias: unlike
+         BrowserUrlHandler it is never disabled by the advanced settings,
+         and the activity re-validates the shortcut address before use. -->
+    <activity-alias android:name="com.reivex.browser.BrowserShortcutHandler"
+        android:targetActivity="com.reivex.browser.downloads.DownloadBrowserActivity"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <category android:name="com.reivex.browser.category.HOME_PAGE_SHORTCUT" />
+        <data android:scheme="https" />
+      </intent-filter>
+    </activity-alias>
+
     <activity-alias android:name="com.reivex.browser.BrowserUrlHandler"
         android:targetActivity="com.reivex.browser.downloads.DownloadBrowserActivity" android:exported="true">
       <intent-filter>
