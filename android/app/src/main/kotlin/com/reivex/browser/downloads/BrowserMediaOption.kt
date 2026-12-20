@@ -141,6 +141,8 @@ internal data class BrowserDownloadChoice(
     val downloadUrl: String get() = separateAudioDownloadUrl(url, masterUrl, separateAudio)
     val preferredVariantUrl: String? get() = url.takeIf { downloadUrl != url }
     val separateAudioUnresolved: Boolean get() = separateAudio && masterUrl.isBlank()
+    val hlsMasterUrlForJob: String?
+        get() = masterUrl.takeIf { it.isNotBlank() && it != downloadUrl }
 }
 
 /** With separate audio the master carries every rendition and the engine
