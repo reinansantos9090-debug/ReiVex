@@ -51,10 +51,15 @@ private val DarkTones = darkColorScheme(
     inversePrimary = Color(0xFF38682C),
 )
 
-internal fun reivexBrowserSealColors(context: Context, dark: Boolean, dynamicColors: Boolean): ColorScheme {
-    // The "Cores dinâmicas" preference controls the browser as well: when it is
-    // off, the fixed Seal palette below is used instead of wallpaper colors.
-    if (dynamicColors && Build.VERSION.SDK_INT >= 31) {
+internal fun reivexBrowserSealColors(context: Context, dark: Boolean): ColorScheme {
+    // Pre-#57/#58 behavior, restored at the owner's request: on Android 12+
+    // the browser always uses the wallpaper (dynamic) colors, regardless of
+    // the app's "Cores dinâmicas" preference. Gating this on that preference
+    // (default off) in #57/#58 dropped most installs onto the fixed green
+    // Seal tones below, which is what turned the address bar green. The Seal
+    // tones remain only as the fallback for Android < 12 or when the system
+    // scheme is unavailable, exactly as before.
+    if (Build.VERSION.SDK_INT >= 31) {
         val system = runCatching {
             if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
         }.getOrNull()

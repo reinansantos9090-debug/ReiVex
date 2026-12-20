@@ -13,7 +13,8 @@
   - the built-in search engines
 
   Everything else stays governed by the in-code policy
-  (DownloadNetworkPolicy): HTTPS manifests never fetch cleartext resources,
+  (DownloadNetworkPolicy): cleartext media segments of HTTPS manifests are
+  allowed by owner decision (2026-12-20) but AES keys never are,
   credentials/cookies never cross origins, and resources named by remote
   documents must resolve to public addresses.
 -->

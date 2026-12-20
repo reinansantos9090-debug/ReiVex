@@ -324,6 +324,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             val ordinaryOnly = metalinkTransfer || webDavTransfer
             val mirrorIndex = item.json.optInt("metalinkMirrorIndex")
             val sourceUrl = if (sources != null) sources.getString(mirrorIndex) else secret.getString("url")
+            val hlsPreferredVariantUrl = secret.optString("hlsPreferredVariantUrl")
+                .takeIf { it.isNotBlank() && sources == null }
             val binding=downloadSessionBinding(secret, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             externalTrace = if (binding.externalSessionIsolated && !ordinaryOnly) DownloadExternalTransferTrace() else null
             val workspaceId=binding.workspaceId
@@ -465,7 +467,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 phase=DownloadFailureMessage.Phase.TRANSFER
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy)) {
+                        cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy,
+                        hlsPreferredVariantUrl)) {
                     phase=DownloadFailureMessage.Phase.FINISHING
                     verifyAndSave(id,target)
                 }
@@ -612,7 +615,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 store.mutate(id){it.put("hls",true)}
                 progressiveSession?.setAssessment(ProgressiveMediaAssessment.Unsupported(ProgressiveUnavailableReason.ADAPTIVE_MANIFEST))
                 if(receiveHls(id,sourceUrl,requestHeaders,target,pacer,
-                        cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy)) verifyAndSave(id,target)
+                        cookieProvider,browserProfileBound,streamOutput,streamMobileGuard,transferProxy,
+                        hlsPreferredVariantUrl)) verifyAndSave(id,target)
                 return
             }
             if(!ordinaryOnly && contentType.contains("dash+xml",true)) {
@@ -931,6 +935,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
             output.seek(resume)
             connection.inputStream.use { input ->
                 val buffer=ByteArray(bufferSize)
+                try {
                 while(true) {
                     currentCoroutineContext().ensureActive()
                     val controlNow=android.os.SystemClock.elapsedRealtime()
@@ -941,9 +946,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             externalTrace?.bodySynced()
                             publishProgressivePrefix(progressiveSession,count,total)
                             store.mutate(id) {
-                                it.put("bytes",count)
-                                externalTrace?.save(it)
-                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                                    it.put("bytes",count)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
                             }
                             return false
                         }
@@ -1043,9 +1051,12 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             output.sync(metadata=false)
                             externalTrace?.bodySynced()
                             store.mutate(id) {
-                                it.put("bytes",count).put("speed",speed)
-                                externalTrace?.save(it)
-                                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") == "DOWNLOADING") {
+                                    it.put("bytes",count).put("speed",speed)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
                             }
                             persistedAt=now
                         }
@@ -1053,15 +1064,39 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         previous=count; committedAt=now
                     }
                 }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    // Checkpoints are coalesced to 5 s now; engine
+                    // cancellation (requirement/window/service stop) must
+                    // flush like pause/failure or resume trims up to one
+                    // interval of received bytes. NonCancellable: the row
+                    // write must complete while unwinding.
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable + kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            output.sync()
+                            store.mutate(id) {
+                                if (it.optLong("generation") == item.generation &&
+                                    it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                                    it.put("bytes", count).put("speed", 0)
+                                    externalTrace?.save(it)
+                                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                                }
+                            }
+                        }
+                    }
+                    throw cancelled
+                }
             }
             output.sync()
         }
         externalTrace?.bodySynced()
         publishProgressivePrefix(progressiveSession,count,total)
         store.mutate(id) {
-            it.put("bytes",count).put("speed",0)
-            externalTrace?.save(it)
-            progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+            if (it.optLong("generation") == item.generation &&
+                it.optString("state") in setOf("DOWNLOADING", "PAUSED")) {
+                it.put("bytes",count).put("speed",0)
+                externalTrace?.save(it)
+                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+            }
         }
         if(total>=0 && count!=total) {
             onInterrupted()
@@ -1119,12 +1154,15 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS), itemConnections, confirmedStatus,
         ) else null
         val retryLimit = preferredProfileRetries(preferences)
-        val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
+        val noProgressExhausted = downloadNoProgressRetryExhausted(attempts, item.bytes, error)
+        val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit) ||
+            noProgressExhausted
         val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
         val beforeBody = phase == DownloadFailureMessage.Phase.CONNECTION
         if (meta != null && item.state == "DOWNLOADING" &&
             (beforeBody || (mirrorPieces != null && interruptedBody)) &&
-            !storageFailure && !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
+            !storageFailure && !noProgressExhausted &&
+            !downloadRetryLimitReached(attempts, retryable = true, storageFailure, retryLimit)
         ) {
             val nextSource = MetalinkMirrorPolicy.nextSourceIndex(
                 sourceCount = meta.length(),
@@ -1212,7 +1250,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         else "Limite de tentativas pela rota de proxy atingido. Confira o proxy e toque em Retomar."
                     is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                         else "Permissão de destino indisponível. Escolha novamente a pasta."
-                    else -> if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
+                    else -> if (noProgressExhausted) DownloadFailureMessage.noProgressExhausted(error)
+                    else if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
                     else if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
                     else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                 })
@@ -1223,11 +1262,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
         id: String,url: String,headers: Map<String,String>,target: DownloadTransferFile,
         pacer: DownloadChunkPacer,cookieProvider: DownloadCookieProvider,browserProfileBound: Boolean,
         outputFormat:StreamOutputFormat, mobileGuard: MobileFileSizeGuard?, transferProxy: DownloadTransferProxy?,
+        preferredVariantUrl: String? = null,
     ): Boolean = try {
         DownloadHls(context,store).receive(
             id,url,headers,target,pacer,cookieProvider,browserProfileBound,outputFormat,mobileGuard,transferProxy,
+            preferredVariantUrl,
         )
-    } catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
+    } catch(error: DownloadPermanentHttpFailure) { throw PermanentFailure(error.message ?: "Servidor recusou a playlist HLS", error.status) }
+    catch(error: IllegalArgumentException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     catch(error: IllegalStateException) { throw PermanentFailure(error.message ?: "Playlist HLS incompatível") }
     private suspend fun receiveDash(
         id:String,url:String,target:DownloadTransferFile,headers:Map<String,String>,
@@ -1237,6 +1279,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
         DownloadAdaptiveTransfer(context,store).receiveDash(
             id,url,target,headers,cookieProvider,browserProfileBound,outputFormat,pacer,mobileGuard,transferProxy,
         )
+    } catch(error:DownloadPermanentHttpFailure) {
+        throw PermanentFailure(error.message ?: "Servidor recusou a transmissão DASH", error.status)
     } catch(error:IllegalArgumentException) {
         throw PermanentFailure(error.message ?: "Transmissão DASH incompatível com o contêiner escolhido.")
     }

@@ -132,6 +132,8 @@ private data class BrowserDownloadOffer(
     val hlsHint: Boolean,
     val browserLength: Long? = null,
     val providerEstimatedSize:Long?=null,
+    // Chosen variant when [url] is its HLS master with separate audio.
+    val hlsPreferredVariantUrl: String? = null,
 )
 
 /** HTTP requests never include URL fragments, but player routes may store
@@ -2449,8 +2451,10 @@ class DownloadBrowserActivity: ComponentActivity() {
                             .orEmpty().firstOrNull { it.quality == source.quality }
                     }
                     if (!current() || pendingOffer != null) return@launch
-                    if (selected != null) offer(selected.url, transferAgent(browser.settings.userAgentString), null,
-                        "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page)
+                    if (selected != null) offer(selected.downloadUrl, transferAgent(browser.settings.userAgentString), null,
+                        "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page,
+                        hlsPreferredVariantUrl = selected.preferredVariantUrl,
+                        separateAudioUnresolved = selected.separateAudioUnresolved)
                     else {
                         error = "Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
                         discoveryRequested = true
@@ -4597,7 +4601,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     when {
                         listError -> Text("Não foi possível carregar os downloads.")
                         ready==null -> CircularProgressIndicator()
-                        ready.isEmpty() -> Text("Nenhum download pausado ou com falha.")
+                        ready.isEmpty() -> Text("Nenhum download pausado, aguardando ou com falha.")
                         else -> LazyColumn(Modifier.heightIn(max=300.dp)) {
                             items(ready,key={it.id}) { task ->
                                 TextButton(onClick={
@@ -4654,10 +4658,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         hlsHint=offer.hlsHint && url==offer.url,
                                         detectedSize=detected?.bytes,detectedExact=detected?.exact==true,
                                         sessionWorkspaceId=offer.workspaceId,
+                                        // Editing the URL in the dialog drops the
+                                        // forced variant paired with the master.
+                                        hlsPreferredVariantUrl=offer.hlsPreferredVariantUrl
+                                            .takeIf { url==offer.url },
                                     )
                                     else downloadStore.updateSource(task.id,url,headers,hash,hashType,destination,
                                         newHlsHint=offer.hlsHint && url==offer.url,selectedTask=task,
-                                        sessionWorkspaceId=offer.workspaceId)
+                                        sessionWorkspaceId=offer.workspaceId,
+                                        hlsPreferredVariantUrl=offer.hlsPreferredVariantUrl
+                                            .takeIf { url==offer.url })
                                     DownloadSnapshots.refresh(applicationContext)
                                 }
                                 DownloadScheduling.schedule(applicationContext)
@@ -4812,7 +4822,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             onClick=pickDetected@{
                                                 if (isCaptureHidden(tab.url, item.url)) return@pickDetected
                                                 showMedia=false
-                                                offer(item.url,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
+                                                offer(item.downloadUrl,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
                                                     when(item.format) {
                                                         "hls" -> "application/vnd.apple.mpegurl"
                                                         "dash" -> "application/dash+xml"
@@ -4821,7 +4831,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                     title,item.page,item.capture,
                                                     providerEstimatedSize=item.estimatedBytes ?: DownloadSizeIntelligence
                                                         .fromSharedMetadata(item.quality)?.bytes,
-                                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio)
+                                                    responseObserved=item.confirmedResponse,declaredAudio=item.declaredAudio,
+                                                    hlsPreferredVariantUrl=item.preferredVariantUrl,
+                                                    separateAudioUnresolved=item.separateAudioUnresolved)
                                             },
                                         ) {
                                             Column(Modifier.fillMaxWidth()) {
@@ -5144,13 +5156,18 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     val item = selected[index]
                                     if (!requestStillCurrent()) break@packageLoop
                                     val choice = request.choices[item.url]
-                                    if (choice == null || choice.page != item.page || hasObservedExportCredential(item.url)) {
+                                    if (choice == null || choice.page != item.page || hasObservedExportCredential(item.url) ||
+                                        // Separate audio without its master would
+                                        // enqueue a silent variant: skip, never fake it.
+                                        choice.separateAudioUnresolved) {
                                         skipped++
                                         continue
                                     }
                                     val input = withContext(Dispatchers.Default) {
                                         val filename = BrowserMediaPackagePolicy.enqueueFileName(item)
-                                        val evidence = choice.capture?.takeIf { it.url == item.url }?.evidence()?.toString()
+                                        val evidence = choice.capture
+                                            ?.takeIf { it.url == item.url && choice.downloadUrl == item.url }
+                                            ?.evidence()?.toString()
                                         BrowserMediaPackageInput(item, filename, evidence)
                                     }
                                     if (group == null) {
@@ -5162,7 +5179,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     }
                                     try {
                                         downloadStore.enqueue(
-                                            url = item.url, name = input.filename, destination = destination,
+                                            url = choice.downloadUrl, name = input.filename, destination = destination,
                                             expectedHash = "", hashType = "SHA-256", headers = headers,
                                             automaticName = true,
                                             playerCapture = input.evidence?.let { org.json.JSONObject(it) },
@@ -5170,6 +5187,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             initialQueueGroupId = checkNotNull(group).id,
                                             recordQueueActivity = false,
                                             sessionWorkspaceId = request.profile,
+                                            hlsPreferredVariantUrl = choice.preferredVariantUrl,
                                             beforePackageInsert = {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
@@ -5524,7 +5542,16 @@ class DownloadBrowserActivity: ComponentActivity() {
     }
     private fun offer(url: String,agent: String?,disposition: String?,mime: String?,title: String,page: String,
         capture: PlayerMediaCandidate? = null,browserLength:Long?=null,
-        providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false) {
+        providerEstimatedSize:Long?=null,responseObserved:Boolean=false,declaredAudio:Boolean=false,
+        hlsPreferredVariantUrl:String?=null,separateAudioUnresolved:Boolean=false) {
+        if (separateAudioUnresolved) {
+            // Known separate audio but no master captured: the variant alone
+            // would finish without sound. Refuse instead of faking success.
+            Toast.makeText(this,
+                "O áudio deste vídeo é separado e o link completo não foi capturado. Abra o vídeo e tente novamente.",
+                Toast.LENGTH_LONG).show()
+            return
+        }
         if (!BrowserProfileDownloadPolicy.forwardingEnabled(activeProfileId, profileAvailable)) {
             Toast.makeText(this,
                 "A sessão deste perfil não está disponível. Feche e reabra o navegador no mesmo perfil para proteger o download.",
@@ -5577,6 +5604,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         .any{suffix -> extension.endsWith(suffix)}
             },
             providerEstimatedSize=providerEstimatedSize?.takeIf {it>0},
+            hlsPreferredVariantUrl=hlsPreferredVariantUrl?.takeIf {it.isNotBlank() && it!=url},
         )
     }
     override fun onPause() {

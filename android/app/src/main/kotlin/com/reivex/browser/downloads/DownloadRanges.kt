@@ -204,11 +204,18 @@ internal object DownloadRanges {
             out.sync(metadata = false)
             lastSyncAt = now
             store.mutate(id) {
-                it.put("bytes", position).put("speed", speed)
-                progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
-                if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
-                    it.optString("rangeFallbackResource") == ledger.resourceFingerprint
-                ) ledger.store(it)
+                // Coalesced flush can land after pause + link renewal; never
+                // write this attempt's progress into a renewed/queued row.
+                if (it.optString("state") in setOf("DOWNLOADING", "PAUSED") &&
+                    (inspectionGeneration == null ||
+                        it.optLong("generation", 0) == inspectionGeneration)
+                ) {
+                    it.put("bytes", position).put("speed", speed)
+                    progressiveSession?.let { session -> it.putProgressiveCheckpoint(session) }
+                    if (ledger != null && it.optLong("generation", 0) == ledger.generation &&
+                        it.optString("rangeFallbackResource") == ledger.resourceFingerprint
+                    ) ledger.store(it)
+                }
             }
             persistedPosition = position
             lastPersistedAt = now

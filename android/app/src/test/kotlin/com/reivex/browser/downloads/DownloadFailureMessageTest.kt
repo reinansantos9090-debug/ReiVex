@@ -57,4 +57,45 @@ class DownloadFailureMessageTest {
         assertTrue(text.contains("servidor"))
         assertFalse(text.contains("Ainda não recebi dados"))
     }
+
+    @Test fun derivedResourceDnsFailureKeepsItsStageAndMessage() {
+        val raw = UnknownHostException("segment-cdn.internal")
+        val derived = DownloadDnsLookupFailure(
+            afterRedirect = false, cause = raw, derivedResource = true)
+        assertEquals("DERIVED_RESOURCE", downloadDnsStage(derived))
+        assertEquals("DERIVED_RESOURCE", downloadDnsStage(IOException("wrap", derived)))
+        assertEquals("Recurso indicado pelo documento", downloadDnsStageLabel("DERIVED_RESOURCE"))
+        val pending = DownloadFailureMessage.pending(
+            derived, DownloadFailureMessage.Phase.CONNECTION, 1, 0)
+        assertTrue(pending.contains("recurso indicado pelo documento"))
+        assertTrue(pending.contains("DNS"))
+        assertFalse(pending.contains("segment-cdn.internal"))
+        // A redirect hop still wins over the derived-resource origin.
+        val redirected = DownloadDnsLookupFailure(
+            afterRedirect = true, cause = raw, derivedResource = true)
+        assertEquals("AFTER_REDIRECT", downloadDnsStage(redirected))
+    }
+
+    @Test fun blockedDestinationIsNamedInsteadOfGenericConnectionFailure() {
+        val blocked = DownloadDestinationBlockedFailure("Destino bloqueado")
+        val pending = DownloadFailureMessage.pending(
+            blocked, DownloadFailureMessage.Phase.CONNECTION, 1, 0)
+        assertTrue(pending.contains("bloqueado por segurança"))
+        assertTrue(pending.contains("VPN"))
+        assertEquals("DownloadDestinationBlockedFailure", downloadFailureKind(blocked))
+        assertEquals(null, downloadDnsStage(blocked))
+    }
+
+    @Test fun noProgressExhaustionOffersResumeAndLinkRenewal() {
+        val dns = DownloadFailureMessage.noProgressExhausted(UnknownHostException("cdn"))
+        assertTrue(dns.contains("DNS"))
+        assertTrue(dns.contains("Retomar"))
+        assertTrue(dns.contains("Atualizar link"))
+        assertFalse(dns.contains("nova tentativa é automática"))
+        val blocked = DownloadFailureMessage.noProgressExhausted(
+            IOException("wrap", DownloadDestinationBlockedFailure("bloqueado")))
+        assertTrue(blocked.contains("bloqueado por segurança"))
+        assertTrue(blocked.contains("Retomar"))
+        assertTrue(blocked.contains("Atualizar link"))
+    }
 }

@@ -18,14 +18,18 @@ internal class AdaptiveStreamFetcher(
     private val transferProxy: DownloadTransferProxy? = null,
 ) {
     var beforeMediaBody: ((immediately: Boolean) -> Unit)? = null
+    private val jobCookieJar = DownloadCookieJar()
 
     suspend fun read(
         url: String, output: OutputStream, limit: Long, span: DownloadHls.ByteSpan? = null,
         decrypt: javax.crypto.Cipher? = null,
         sensitiveResource: Boolean = false,
         // Effective manifest URL (after redirects) that named this resource.
-        // When it is HTTPS the resource must stay HTTPS, key or segment.
+        // Cleartext media segments are allowed by owner decision
+        // (2026-12-20); sensitive resources (AES keys) never downgrade.
         manifestUrl: String? = null,
+        // Human label for error messages, e.g. "um segmento HLS".
+        resourceLabel: String = "a transmissão adaptativa",
     ): String {
         assembly.checkActive()
         if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(manifestUrl ?: origin, url)
@@ -33,15 +37,13 @@ internal class AdaptiveStreamFetcher(
         beforeMediaBody?.invoke(true)
         val connection = DownloadHttp.connect(url, headers, span?.start ?: 0L, null,
             end = span?.end, credentialOrigin = origin,
-            allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource &&
-                !(manifestUrl?.let { DownloadNetworkPolicy.isHttps(it) } ?: false),
+            allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
-            useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy)
+            useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy, cookieJar = jobCookieJar)
         try {
             val status = connection.responseCode
             throwIfRetryableDownloadHttpStatus(status) { connection.getHeaderField("Retry-After") }
-            if (status != if (span == null) 200 else 206)
-                throw IOException("Resposta HTTP inesperada na transmissão")
+            requireAdaptiveHttpStatus(status, if (span == null) 200 else 206, resourceLabel)
             if (span != null) {
                 val range = DownloadHttp.range(connection.getHeaderField("Content-Range"))
                 if (range == null || range.start != span.start || range.end != span.end)

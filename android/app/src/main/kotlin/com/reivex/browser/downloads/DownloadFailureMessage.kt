@@ -9,15 +9,27 @@ import javax.net.ssl.SSLException
 
 internal const val DOWNLOAD_LAST_DNS_STAGE = "lastDnsStage"
 
-internal fun downloadDnsStage(error: Exception): String? = when (error) {
-    is DownloadDnsLookupFailure -> if (error.afterRedirect) "AFTER_REDIRECT" else "INITIAL_HOP"
-    is UnknownHostException -> "UNDETERMINED"
-    else -> null
+internal fun downloadDnsStage(error: Exception): String? {
+    var current: Throwable? = error
+    var remaining = 12
+    while (current != null && remaining-- > 0) {
+        when (current) {
+            is DownloadDnsLookupFailure -> return when {
+                current.afterRedirect -> "AFTER_REDIRECT"
+                current.derivedResource -> "DERIVED_RESOURCE"
+                else -> "INITIAL_HOP"
+            }
+            is UnknownHostException -> return "UNDETERMINED"
+        }
+        current = current.cause
+    }
+    return null
 }
 
 internal fun downloadDnsStageLabel(value: String): String = when (value) {
     "INITIAL_HOP" -> "Primeira conexão"
     "AFTER_REDIRECT" -> "Após redirecionamento"
+    "DERIVED_RESOURCE" -> "Recurso indicado pelo documento"
     "UNDETERMINED" -> "Ponto de falha não identificado"
     else -> "Não informado"
 }
@@ -32,6 +44,21 @@ internal fun downloadFailureKind(error: Exception): String = when {
 internal object DownloadFailureMessage {
     enum class Phase { DESTINATION, CONNECTION, TRANSFER, FINISHING }
 
+    /** Terminal text for the no-progress cap; both named actions exist on the ERROR card. */
+    fun noProgressExhausted(error: Exception): String {
+        var current: Throwable? = error
+        var remaining = 12
+        while (current != null && remaining-- > 0) {
+            if (current is DownloadDestinationBlockedFailure)
+                return "Ainda não recebi dados: o destino foi bloqueado por segurança por " +
+                    "resolver para rede privada/local (comum com VPN/filtro de DNS). Confira " +
+                    "a rede, toque em Retomar ou use Atualizar link no menu."
+            current = current.cause
+        }
+        return "Ainda não recebi dados: servidor não localizado (DNS) após várias " +
+            "tentativas; o link pode ter expirado. Toque em Retomar ou use Atualizar link no menu."
+    }
+
     fun storageExhausted(): String =
         "As tentativas automáticas foram pausadas por falta de espaço ou acesso ao armazenamento. Libere espaço ou reautorize a pasta e toque em Retomar; o arquivo parcial foi preservado."
 
@@ -45,8 +72,12 @@ internal object DownloadFailureMessage {
                 "O servidor encerrou a resposta antes de entregar todos os bytes solicitados. O ReiVex vai conferir os trechos já confirmados antes da nova tentativa."
             phase==Phase.DESTINATION ->
                 "O destino não respondeu à gravação. Verifique o espaço e a permissão da pasta."
+            error is DownloadDestinationBlockedFailure ->
+                "O destino indicado pelo documento foi bloqueado por segurança por resolver para rede privada/local (comum com VPN/filtro de DNS)."
             error is DownloadDnsLookupFailure && error.afterRedirect ->
                 "Não foi possível localizar o servidor indicado pelo redirecionamento (DNS)."
+            error is DownloadDnsLookupFailure && error.derivedResource ->
+                "Não foi possível localizar o servidor do recurso indicado pelo documento (DNS)."
             error is UnknownHostException ->
                 "Não foi possível encontrar o servidor (DNS). Se outros downloads funcionam, peça um link novo no aplicativo de origem."
             error is SocketTimeoutException ->
@@ -68,7 +99,7 @@ internal object DownloadFailureMessage {
         }
         val prefix=if(received==0L) "Ainda não recebi dados. " else ""
         val retry="A nova tentativa é automática."
-        val source=if(received==0L && attempts>=3)
+        val source=if(received==0L && attempts>=3 && error !is DownloadDestinationBlockedFailure)
             " Se persistir, o link ou a sessão pode ter expirado." else ""
         return prefix+detail+" "+retry+source
     }

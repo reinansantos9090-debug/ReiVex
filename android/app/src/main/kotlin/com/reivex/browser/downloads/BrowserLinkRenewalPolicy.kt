@@ -2,9 +2,15 @@ package com.reivex.browser.downloads
 
 import java.net.URL
 
-/** Reuse an existing task only when a worker is not actively using its source. */
+/**
+ * Reuse an existing task only when a worker is not actively using its
+ * source. WAITING is between attempts, so it qualifies too: the store
+ * revalidates the state inside the same mutation that swaps the source,
+ * and a job claimed in the meantime (DOWNLOADING) is refused there.
+ */
 internal object BrowserLinkRenewalPolicy {
-    fun canReplace(state: String): Boolean = state == "PAUSED" || state == "ERROR"
+    fun canReplace(state: String): Boolean =
+        state == "PAUSED" || state == "ERROR" || state == "WAITING"
 
     fun hasSameSourceAndGeneration(
         currentSignature: String, currentGeneration: Long, selectedSignature: String, selectedGeneration: Long,

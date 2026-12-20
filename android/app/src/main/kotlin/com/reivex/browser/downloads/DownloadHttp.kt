@@ -10,7 +10,11 @@ import java.net.UnknownHostException
 
 internal class RestrictedDownloadRedirect : IOException("O servidor WebDAV pediu redirecionamento. Nenhum dado da sessão foi encaminhado.")
 
-internal class DownloadDnsLookupFailure(val afterRedirect: Boolean, cause: UnknownHostException) :
+internal class DownloadDnsLookupFailure(
+    val afterRedirect: Boolean,
+    cause: UnknownHostException,
+    val derivedResource: Boolean = false,
+) :
     UnknownHostException("Não foi possível localizar o destino da conexão.") {
     init { initCause(cause) }
 }
@@ -47,11 +51,13 @@ object DownloadHttp {
         redirectCookieProvider: ((String)->String?)? = null, useOkHttp: Boolean = false,
         browserProfileBound: Boolean = false,
         onRedirectHost: ((String) -> Unit)? = null,
-        transferProxy: DownloadTransferProxy? = null): HttpURLConnection =
+        transferProxy: DownloadTransferProxy? = null,
+        cookieJar: DownloadCookieJar? = null): HttpURLConnection =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, method,
             connectTimeoutMs, readTimeoutMs, probeRange, conditionalEtag, preferInitialRange,
             closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade, redirectCookieProvider,
-            useOkHttp, browserProfileBound, onRedirectHost, true, transferProxy, null, { null }) { connection, _ -> connection }
+            useOkHttp, browserProfileBound, onRedirectHost, true, transferProxy, null,
+            cookieJar, { null }) { connection, _ -> connection }
 
     internal suspend fun connectTransfer(
         url: String, headers: Map<String, String>, offset: Long, validator: String?, end: Long? = null,
@@ -62,10 +68,12 @@ object DownloadHttp {
         hostConnections: DownloadHostAdmission? = null, credentialOrigin: String = url,
         followRedirects: Boolean = true, stillActive: () -> Boolean,
         transferProxy: DownloadTransferProxy? = null, originUserAgent: String? = null,
+        cookieJar: DownloadCookieJar? = null,
     ): DownloadHttpResponse =
         connectInternal(url, headers, offset, validator, end, credentialOrigin, "GET", 20_000, 25_000, null, null,
             preferInitialRange, closeAfterResponse, retryHtmlWithSelfReferer, allowMediaHttpDowngrade,
             redirectCookieProvider, useOkHttp, browserProfileBound, onRedirectHost, followRedirects, transferProxy, originUserAgent,
+            cookieJar,
             { host -> hostConnections?.acquire(host, stillActive) }, ::DownloadHttpResponse)
 
     private inline fun <T> connectInternal(
@@ -75,6 +83,7 @@ object DownloadHttp {
         retryHtmlWithSelfReferer: Boolean, allowMediaHttpDowngrade: Boolean,
         noinline redirectCookieProvider: ((String) -> String?)?, useOkHttp: Boolean, browserProfileBound: Boolean,
         noinline onRedirectHost: ((String) -> Unit)?, followRedirects: Boolean, transferProxy: DownloadTransferProxy?, originUserAgent: String?,
+        cookieJar: DownloadCookieJar?,
         acquire: (String) -> AutoCloseable?,
         retain: (HttpURLConnection, AutoCloseable?) -> T,
     ): T {
@@ -93,6 +102,11 @@ object DownloadHttp {
         // Hosts already validated in this transfer keep their pinned
         // addresses on retries and same-host redirects.
         val validatedHosts = mutableMapOf<String, List<java.net.InetAddress>>()
+        // Cookies set by responses of this job (playlist/gateway signed
+        // cookies). Callers that fetch many resources for one job pass a
+        // shared jar; otherwise the jar still covers this redirect chain.
+        // In-memory only, never persisted or written to the browser profile.
+        val jobCookieJar = cookieJar ?: DownloadCookieJar()
         // A full-file initial range is common in download managers, but some
         // servers reject it. On a 400/405/416/501 or unusable 206, retry once
         // with plain GET. Transport failures go to the queue; 401/403 never fall back.
@@ -106,7 +120,11 @@ object DownloadHttp {
             var opened: HttpURLConnection? = null
             var returned = false
             try {
-                val crossHostHop = previousHopHost?.let { !target.host.equals(it, true) } ?: derivedCrossHost
+                // Returning to the origin host the user chose is not a new
+                // derived hop: a CDN redirect chain that bounces back to a
+                // LAN NAS/manifest host must not suddenly be SSRF-blocked.
+                val crossHostHop = isCrossHostHop(
+                    origin.host, previousHopHost, target.host, derivedCrossHost)
                 // Pin enforced hops to the validated addresses via OkHttp's
                 // Dns so DNS cannot rebind between check and connect. With a
                 // transfer proxy the proxy resolves names, so only literal
@@ -117,11 +135,22 @@ object DownloadHttp {
                     !crossHostHop -> null
                     transferProxy != null -> {
                         if (DownloadNetworkPolicy.isNonPublicLiteral(target.host))
-                            throw IOException("Destino de rede local bloqueado para recurso indicado por documento remoto.")
+                            throw DownloadDestinationBlockedFailure("Destino de rede local bloqueado para recurso indicado por documento remoto.")
                         null
                     }
-                    else -> DownloadNetworkPolicy.resolvePublicAddresses(target.host).also {
-                        validatedHosts[target.host.lowercase(java.util.Locale.ROOT)] = it
+                    else -> try {
+                        DownloadNetworkPolicy.resolvePublicAddresses(target.host).also {
+                            validatedHosts[target.host.lowercase(java.util.Locale.ROOT)] = it
+                        }
+                    } catch (error: UnknownHostException) {
+                        // The anti-SSRF pre-resolution is where a dead
+                        // cross-host CDN/segment name actually fails; keep
+                        // its stage instead of recording UNDETERMINED.
+                        throw DownloadDnsLookupFailure(
+                            afterRedirect = redirects > 0,
+                            cause = error,
+                            derivedResource = derivedCrossHost && redirects == 0,
+                        )
                     }
                 }
                 previousHopHost = target.host
@@ -137,7 +166,11 @@ object DownloadHttp {
                 connection.setRequestProperty("User-Agent","ReiVex/Downloads")
                 if(closeAfterResponse)connection.setRequestProperty("Connection","close")
                 applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
-                    browserProfileBound=browserProfileBound)
+                    browserProfileBound=browserProfileBound, cookieJar=jobCookieJar,
+                    // Origin/Referer-path/custom headers only on the
+                    // initial derived resource the manifest/page named;
+                    // a cross-origin redirect target never receives them.
+                    allowCrossOriginCdnHeaders = cdnHeadersAllowed(redirects, derivedCrossHost))
                 if (sameOrigin(origin, target)) originUserAgent?.takeIf {
                     it.isNotBlank() && it.length <= 1024 && it.none { char -> char.isISOControl() }
                 }?.let { connection.setRequestProperty("User-Agent", it) }
@@ -173,6 +206,16 @@ object DownloadHttp {
                 if (transferProxy != null && code == 407) throw DownloadProxyFailure(
                     true, "O proxy pediu autenticação. Confira as credenciais nas configurações.",
                 )
+                // Signed cookies issued by the playlist/gateway/redirect
+                // must reach the segments of the same host/registrable
+                // domain; the jar enforces that scope. Captured for every
+                // response, including redirects and the final one.
+                runCatching {
+                    val setCookies = connection.headerFields.entries
+                        .filter { it.key?.equals("Set-Cookie", true) == true }
+                        .flatMap { it.value.orEmpty() }
+                    if (setCookies.isNotEmpty()) jobCookieJar.storeFrom(target, setCookies)
+                }
                 if(code in setOf(301,302,303,307,308)) {
                     if (!followRedirects) throw RestrictedDownloadRedirect()
                     val location=connection.getHeaderField("Location")
@@ -214,12 +257,13 @@ object DownloadHttp {
     }
     internal fun applySessionHeaders(origin: URL, target: URL, headers: Map<String,String>,
         redirectCookieProvider: ((String)->String?)?, put: (String,String)->Unit,
-        browserProfileBound: Boolean = false) {
+        browserProfileBound: Boolean = false, cookieJar: DownloadCookieJar? = null,
+        allowCrossOriginCdnHeaders: Boolean = false) {
         if(browserProfileBound && redirectCookieProvider==null)
             throw DownloadSessionUnavailableException()
         // Preserve legitimate source-session request headers on the exact
-        // origin only. Never override transport-managed HTTP fields or
-        // forward authorization/cookies/custom headers after a redirect.
+        // origin only. Never override transport-managed HTTP fields.
+        var explicitCookie: String? = null
         if(sameOrigin(origin,target))headers.forEach { (key,value) ->
             val k=key.lowercase(java.util.Locale.ROOT)
             val safeName=key.length in 1..64 && key.all {
@@ -232,33 +276,140 @@ object DownloadHttp {
                 it=='\r'||it=='\n'
             } && k !in setOf("host","content-length","transfer-encoding",
                 "accept-encoding","range","if-range","connection","upgrade",
-                "proxy-authorization","proxy-connection","te","trailer"))
-                put(key,value)
+                "proxy-authorization","proxy-connection","te","trailer")) {
+                if(k=="cookie") explicitCookie=value else put(key,value)
+            }
         }
-        // Browser-bound items read cookies for every exact target URL from
-        // their stored profile. Legacy jobs preserve an explicit same-origin
-        // Cookie and consult the default store only for cross-origin redirects.
-        if(browserProfileBound || !sameOrigin(origin,target))
+        // Cookies for this exact target come from three scoped sources,
+        // freshest first: the per-job jar (Set-Cookie issued by this
+        // transfer, domain/path/Secure scoped by DownloadCookieJar), the
+        // browser profile provider (CookieManager scoping for the exact
+        // URL), and an explicit same-origin Cookie header. A name present
+        // in a fresher source shadows the older ones. No source can put a
+        // cookie on a host outside its scope, so nothing leaks cross-site.
+        val providerCookie = if(browserProfileBound || !sameOrigin(origin,target))
             redirectCookieProvider?.invoke(target.toString())
                 ?.takeIf {it.isNotBlank() && it.length<=16384 &&
                     it.none{c->c=='\r'||c=='\n'}}
-                ?.let{put("Cookie",it)}
+        else null
+        mergeCookieHeaders(cookieJar?.headerFor(target), providerCookie, explicitCookie)
+            ?.let { put("Cookie", it) }
         if(!sameOrigin(origin,target)) {
             headers.entries.firstOrNull {it.key.equals("user-agent",true)}
                 ?.value?.takeIf {it.length<=1024 && it.none {c->c=='\r'||c=='\n'}}
                 ?.let {put("User-Agent",it)}
-            headers.entries.firstOrNull {it.key.equals("referer",true)}
+            // The page that played the media. Hotlink-protected CDNs check
+            // Origin and the Referer path; the query/fragment (which may
+            // carry page tokens) never leaves, and an HTTPS page is never
+            // revealed to a cleartext target.
+            val page = headers.entries.firstOrNull {it.key.equals("referer",true)}
+                ?.value?.let { runCatching { URL(it) }.getOrNull() }
+                ?.takeIf { it.protocol in setOf("http","https") && it.host.isNotBlank() }
+            val pageDowngrade = page?.protocol=="https" && target.protocol!="https"
+            if(page!=null && !pageDowngrade) {
+                val path = if(allowCrossOriginCdnHeaders) page.path.takeIf {
+                    it.isNotBlank() && it.length<=2048 &&
+                    it.none {c->c.isISOControl() || c==' '} } ?: "/" else "/"
+                put("Referer", originHeaderValue(page) + path)
+            }
+            // Origin: the captured one when the player sent a well-formed
+            // value, otherwise derived from the page. It names only the
+            // page origin, which the Referer above already reveals.
+            val capturedOrigin = headers.entries.firstOrNull {it.key.equals("origin",true)}
                 ?.value?.let { value ->
-                    runCatching {
-                        val page=URL(value)
-                        if(page.protocol in setOf("http","https") &&
-                            !(page.protocol=="https" && target.protocol!="https"))
-                            put("Referer",
-                                URL(page.protocol,page.host,page.port,"/").toString())
-                    }
+                    runCatching { URL(value.trim()) }.getOrNull()?.takeIf {
+                        it.protocol in setOf("http","https") && it.host.isNotBlank() &&
+                            it.userInfo==null && it.query==null && it.ref==null &&
+                            (it.path.isNullOrEmpty() || it.path=="/")
+                    }?.let { if(it.protocol=="https" && target.protocol!="https") null
+                        else originHeaderValue(it) }
                 }
+            if(allowCrossOriginCdnHeaders)
+                (capturedOrigin ?: page?.takeIf { !pageDowngrade }?.let(::originHeaderValue))
+                    ?.let { put("Origin", it) }
+            // Custom headers the player sent (playback/session markers a
+            // CDN may require) reach the cross-origin CDN named by the
+            // manifest, with hard limits: Authorization and Cookie never
+            // cross origins, transport fields are never forwarded, and
+            // credential-looking names (token/secret/api-key/auth/...)
+            // only travel inside the same registrable domain as the
+            // credential origin or the page.
+            val sameSite = DownloadNetworkPolicy.sameRegistrableDomain(origin.host, target.host) ||
+                (page!=null && DownloadNetworkPolicy.sameRegistrableDomain(page.host, target.host))
+            if(allowCrossOriginCdnHeaders) headers.forEach { (key,value) ->
+                val k=key.lowercase(java.util.Locale.ROOT)
+                val safeName=key.length in 1..64 && key.all {
+                    it.isLetterOrDigit() || it=='-'
+                }
+                val credentialLike = listOf("token","secret","api-key","apikey",
+                    "auth","session","password","passwd","credential","signature",
+                    "bearer","jwt","private-key")
+                    .any { it in k }
+                if(safeName && value.length<=16384 &&
+                    value.none { it=='\r'||it=='\n' } &&
+                    k !in setOf("host","content-length","transfer-encoding",
+                        "accept-encoding","range","if-range","connection","upgrade",
+                        "proxy-authorization","proxy-connection","te","trailer",
+                        "cookie","authorization","user-agent","referer","origin",
+                        "if-match","if-none-match","if-modified-since",
+                        "if-unmodified-since","expect","forwarded") &&
+                    !k.startsWith("proxy-") && !k.startsWith("x-forwarded-") && (!credentialLike || sameSite))
+                    put(key,value)
+            }
         }
     }
+
+    /** `scheme://host[:port]` with no path, for Origin/Referer building. */
+    private fun originHeaderValue(url: URL): String {
+        val host = if(url.host.contains(':')) "[${url.host}]" else url.host
+        val port = if(url.port>=0 && url.port!=url.defaultPort) ":${url.port}" else ""
+        return "${url.protocol}://$host$port"
+    }
+
+    /** Merges Cookie header values; earlier sources shadow later names. */
+    private fun mergeCookieHeaders(vararg sources: String?): String? {
+        val seen = mutableSetOf<String>()
+        val pairs = mutableListOf<String>()
+        for(source in sources) {
+            if(source.isNullOrBlank()) continue
+            for(part in source.split(';')) {
+                val pair = part.trim()
+                val name = pair.substringBefore('=').trim()
+                if(name.isEmpty() || !pair.contains('=')) continue
+                if(seen.add(name)) pairs += pair
+            }
+        }
+        // Freshest sources were added first; drop trailing pairs rather
+        // than the whole header when the merge exceeds the size cap.
+        while (pairs.isNotEmpty() && pairs.joinToString("; ").length > 16384)
+            pairs.removeAt(pairs.lastIndex)
+        return pairs.joinToString("; ").takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * CDN playback headers (Origin, Referer path, custom non-credential
+     * headers) may go only to the initial derived resource: the first
+     * request of a [connect] whose host differs from the credential
+     * origin, i.e. the segment/variant/key a manifest named. Once a
+     * redirect has happened the target was chosen by a server response,
+     * not by the manifest, so it gets the conservative cross-origin set
+     * (User-Agent + Referer root) and never Origin/custom headers.
+     */
+    internal fun cdnHeadersAllowed(redirects: Int, derivedCrossHost: Boolean): Boolean =
+        redirects == 0 && derivedCrossHost
+
+    /**
+     * Whether a hop must pass the public-address (anti-SSRF) policy: the
+     * initial resource named by a remote document on another host, or a
+     * redirect leaving the previous host. Returning to the origin host the
+     * user chose is exempt, so a CDN chain bouncing back to a LAN
+     * NAS/manifest host is not suddenly blocked.
+     */
+    internal fun isCrossHostHop(
+        originHost: String, previousHopHost: String?, targetHost: String,
+        derivedCrossHost: Boolean,
+    ): Boolean = !targetHost.equals(originHost, true) &&
+        (previousHopHost?.let { !targetHost.equals(it, true) } ?: derivedCrossHost)
 
     /**
      * Some public media CDNs redirect an HTTPS gateway to an HTTP file.

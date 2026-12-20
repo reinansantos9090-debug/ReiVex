@@ -23,7 +23,12 @@ internal object InternalIntentGuard {
         prefs.getString(KEY, null)?.takeIf { it.length >= 32 }?.let { return it }
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val created = bytes.joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(KEY, created).apply()
+        // commit(), not apply(): the token is embedded in PendingIntents held
+        // outside the process (e.g. the home-screen widget). If the process
+        // died before an async apply() reached disk, the next token would
+        // differ and those intents would silently lose their internal extras
+        // (widget would open Downloads without jumping to the queue).
+        prefs.edit().putString(KEY, created).commit()
         return created
     }
 

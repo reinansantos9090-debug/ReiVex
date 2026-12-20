@@ -2,6 +2,9 @@ package com.reivex.browser.downloads
 
 import org.junit.Assert.*
 import org.junit.Test
+import java.io.IOException
+import java.net.ConnectException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
@@ -72,5 +75,40 @@ class DownloadRetryPolicyTest {
         org.junit.Assert.assertThrows(java.io.IOException::class.java) { checkHlsResponseBody(3, -1, 4) }
         checkHlsResponseBody(4, -1, 4)
         checkHlsResponseBody(4, 4, null)
+    }
+
+    @Test fun deadHostWithNoBytesEventuallyExhaustsEvenWithoutConfiguredLimit() {
+        val dns = DownloadDnsLookupFailure(afterRedirect = false, cause = UnknownHostException("cdn"))
+        assertFalse(downloadNoProgressRetryExhausted(12, 0L, dns))
+        assertTrue(downloadNoProgressRetryExhausted(13, 0L, dns))
+        assertTrue(downloadNoProgressRetryExhausted(50, 0L, UnknownHostException("cdn")))
+        // Wrapped causes still classify; the cap is about the failure class.
+        assertTrue(downloadNoProgressRetryExhausted(13, 0L, IOException("wrap", dns)))
+    }
+
+    @Test fun blockedDestinationWithNoBytesEventuallyExhausts() {
+        val blocked = DownloadDestinationBlockedFailure("bloqueado")
+        assertFalse(downloadNoProgressRetryExhausted(12, 0L, blocked))
+        assertTrue(downloadNoProgressRetryExhausted(13, 0L, blocked))
+    }
+
+    @Test fun confirmedProgressKeepsOrdinaryRetryPolicy() {
+        val dns = UnknownHostException("cdn")
+        assertFalse(downloadNoProgressRetryExhausted(50, 1L, dns))
+        assertFalse(downloadNoProgressRetryExhausted(
+            50, 9_000_000L, DownloadDestinationBlockedFailure("bloqueado")))
+        // Other connection failures at zero bytes are not capped by this rule.
+        assertFalse(downloadNoProgressRetryExhausted(50, 0L, ConnectException("refused")))
+        assertFalse(downloadNoProgressRetryExhausted(50, 0L, IOException("generic")))
+    }
+
+    @Test fun queueWaitUntilExplainsQueuedAndWaitingDeadlinesOnly() {
+        assertEquals(60_000L, downloadQueueWaitUntil("QUEUED", 60_000L, 0L, 10_000L))
+        assertEquals(90_000L, downloadQueueWaitUntil("WAITING", 60_000L, 90_000L, 10_000L))
+        assertEquals(null, downloadQueueWaitUntil("QUEUED", 10_000L, 0L, 10_000L))
+        assertEquals(null, downloadQueueWaitUntil("QUEUED", 0L, 0L, 10_000L))
+        assertEquals(null, downloadQueueWaitUntil("DOWNLOADING", 60_000L, 0L, 10_000L))
+        assertEquals(null, downloadQueueWaitUntil("ERROR", 60_000L, 0L, 10_000L))
+        assertEquals(null, downloadQueueWaitUntil("PAUSED", 60_000L, 0L, 10_000L))
     }
 }

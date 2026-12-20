@@ -35,12 +35,16 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
         val assembly = AdaptiveStreamAssembly(context, store, id, target, outputFormat, hls = false)
         try {
             val fetcher = AdaptiveStreamFetcher(assembly, url, requestHeaders, cookieProvider, browserProfileBound,
-                allowMediaHttpDowngrade = false,
+                allowMediaHttpDowngrade = true, // DASH media segments: same owner decision as HLS; no sensitive resource here
                 useOkHttp = DownloadAdvancedPreferences(context).enabled(AdvancedDownloadFlag.OKHTTP),
                 pacer = pacer, transferProxy = transferProxy)
             val body = ByteArrayOutputStream()
-            val effectiveUrl = fetcher.read(url, body, 2L * 1024 * 1024)
-            val bytes = body.toByteArray()
+            val effectiveUrl = fetcher.read(url, body, 2L * 1024 * 1024,
+                resourceLabel = "o manifest DASH")
+            // Some CDNs gzip the manifest despite identity encoding being
+            // requested; decode by magic bytes under the same size ceiling.
+            val bytes = DownloadHls.decodePlaylistText(body.toByteArray())
+                .toByteArray(Charsets.UTF_8)
             validateClearDashXml(bytes)
             val parsingContext = currentCoroutineContext()
             val manifest = BoundedDashManifestParser(checkActive = { parsingContext.ensureActive() })
@@ -106,13 +110,13 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
                         if (initParts == 1 && partIndex == 0) {
                             val init = requireNotNull(initialization)
                             fetcher.read(init.resolveUriString(base), output, 16L * 1024 * 1024, dashSpan(init),
-                                manifestUrl = effectiveUrl)
+                                manifestUrl = effectiveUrl, resourceLabel = "a inicialização DASH")
                         } else {
                             val offset = partIndex - initParts
                             val part = index.getSegmentUrl(Math.addExact(first, offset.toLong()))
                             val limit = if (type == StreamTrackType.SUBTITLE) 2L * 1024 * 1024 else 1024L * 1024 * 1024
                             fetcher.read(part.resolveUriString(base), output, limit, dashSpan(part),
-                                manifestUrl = effectiveUrl)
+                                manifestUrl = effectiveUrl, resourceLabel = "um segmento DASH")
                         }
                     }
                     val demuxer = file.inputStream().use { localStreamDemuxer(it.readNBytesCompat(4096), type) }

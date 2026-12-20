@@ -55,6 +55,10 @@ internal object BrowserFilterLists {
     }
     private fun cache(context:Context,s:ListSource)=File(context.filesDir,"browser-filters/${s.id}.txt.gz")
 
+    /** HTTP validators only describe a cached copy actually on disk. */
+    internal fun validatorsUsable(cacheExists:Boolean,fetchedAt:Long):Boolean =
+        cacheExists && fetchedAt>0L
+
     // Integrity record per list: SHA-256 of the last accepted download plus
     // its HTTP validators. The sha256 in sources.json pins the bundled
     // snapshot's provenance; it cannot pin updates, which legitimately
@@ -88,6 +92,13 @@ internal object BrowserFilterLists {
                     .copy(fetchedAt = local.lastModified())
             } catch(e:Exception) {
                 android.util.Log.w("ReiVexFilters","Cache inválido para "+s.id+"; restaurando lista embarcada",e)
+                // The cached copy is not usable, so its HTTP validators must
+                // not survive: a later conditional request would answer 304
+                // and pin the bundled snapshot forever, never re-downloading
+                // the updated list.
+                integrityPrefs(context).edit()
+                    .remove(s.id+"-sha256").remove(s.id+"-etag")
+                    .remove(s.id+"-last-modified").apply()
             }
         }
         return client(s,bundled(context,s))
@@ -204,9 +215,17 @@ internal object BrowserFilterLists {
                 val file = cache(context, s)
                 try {
                     val prefs=integrityPrefs(context)
-                    val fetched = fetchList(s, task::ensureActive,
-                        prefs.getString(s.id+"-etag",null),
-                        prefs.getString(s.id+"-last-modified",null))
+                    // Validators only describe the cached copy on disk. If it
+                    // is gone (or only the bundled snapshot is loaded), a 304
+                    // would keep stale rules forever; fetch unconditionally.
+                    val validatorsUsable = validatorsUsable(
+                        file.exists(), prior[s.id]?.fetchedAt ?: 0L)
+                    var fetched = fetchList(s, task::ensureActive,
+                        if(validatorsUsable) prefs.getString(s.id+"-etag",null) else null,
+                        if(validatorsUsable) prefs.getString(s.id+"-last-modified",null) else null)
+                    if (fetched==null && !file.exists()) {
+                        fetched = fetchList(s, task::ensureActive, null, null)
+                    }
                     if (fetched==null) {
                         // 304 Not Modified: last-good copy is current.
                         synchronized(lock) {
