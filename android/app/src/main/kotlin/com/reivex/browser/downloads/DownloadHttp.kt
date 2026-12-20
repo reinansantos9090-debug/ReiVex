@@ -83,16 +83,6 @@ object DownloadHttp {
             throw DownloadSessionUnavailableException()
         val origin=URL(validateUrl(credentialOrigin).toASCIIString())
         var target=URL(validateUrl(url).toASCIIString())
-        // SSRF policy (DownloadNetworkPolicy): the origin the user chose may
-        // be on the LAN, but a resource named by a remote document (segment,
-        // key, mirror, derived probe: target host != origin host) and any
-        // cross-host redirect must stay on public addresses. Same-host hops
-        // keep working, so a NAS playlist/redirect on the NAS itself is fine.
-        val derivedCrossHost = !target.host.equals(origin.host, true)
-        var previousHopHost: String? = null
-        // Hosts already validated in this transfer keep their pinned
-        // addresses on retries and same-host redirects.
-        val validatedHosts = mutableMapOf<String, List<java.net.InetAddress>>()
         // A full-file initial range is common in download managers, but some
         // servers reject it. On a 400/405/416/501 or unusable 206, retry once
         // with plain GET. Transport failures go to the queue; 401/403 never fall back.
@@ -106,27 +96,7 @@ object DownloadHttp {
             var opened: HttpURLConnection? = null
             var returned = false
             try {
-                val crossHostHop = previousHopHost?.let { !target.host.equals(it, true) } ?: derivedCrossHost
-                // Pin enforced hops to the validated addresses via OkHttp's
-                // Dns so DNS cannot rebind between check and connect. With a
-                // transfer proxy the proxy resolves names, so only literal
-                // local destinations can (and must) be refused here.
-                val pinnedAddresses = when {
-                    validatedHosts.containsKey(target.host.lowercase(java.util.Locale.ROOT)) ->
-                        validatedHosts[target.host.lowercase(java.util.Locale.ROOT)]
-                    !crossHostHop -> null
-                    transferProxy != null -> {
-                        if (DownloadNetworkPolicy.isNonPublicLiteral(target.host))
-                            throw IOException("Destino de rede local bloqueado para recurso indicado por documento remoto.")
-                        null
-                    }
-                    else -> DownloadNetworkPolicy.resolvePublicAddresses(target.host).also {
-                        validatedHosts[target.host.lowercase(java.util.Locale.ROOT)] = it
-                    }
-                }
-                previousHopHost = target.host
-                val connection = (if(useOkHttp || transferProxy != null || pinnedAddresses != null)
-                    DownloadOkHttpConnection(target, transferProxy, pinnedAddresses)
+                val connection = (if(useOkHttp || transferProxy != null) DownloadOkHttpConnection(target, transferProxy)
                 else target.openConnection() as HttpURLConnection)
                     .also { opened = it }
                 connection.instanceFollowRedirects=false

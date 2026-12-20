@@ -105,14 +105,12 @@ internal class DownloadAdaptiveTransfer(private val context: Context, private va
                     val file = checkpoint.stageTrack(number, count.toInt() + initParts) { partIndex, output ->
                         if (initParts == 1 && partIndex == 0) {
                             val init = requireNotNull(initialization)
-                            fetcher.read(init.resolveUriString(base), output, 16L * 1024 * 1024, dashSpan(init),
-                                manifestUrl = effectiveUrl)
+                            fetcher.read(init.resolveUriString(base), output, 16L * 1024 * 1024, dashSpan(init))
                         } else {
                             val offset = partIndex - initParts
                             val part = index.getSegmentUrl(Math.addExact(first, offset.toLong()))
                             val limit = if (type == StreamTrackType.SUBTITLE) 2L * 1024 * 1024 else 1024L * 1024 * 1024
-                            fetcher.read(part.resolveUriString(base), output, limit, dashSpan(part),
-                                manifestUrl = effectiveUrl)
+                            fetcher.read(part.resolveUriString(base), output, limit, dashSpan(part))
                         }
                     }
                     val demuxer = file.inputStream().use { localStreamDemuxer(it.readNBytesCompat(4096), type) }
