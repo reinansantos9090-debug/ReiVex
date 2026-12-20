@@ -47,6 +47,9 @@ internal class DownloadTsSegmentIntegrity {
      * segment. Packet shape/truncation checks stay in force. */
     fun discontinuity() {
         lastPayloadCounter.fill(-1)
+        // A partial packet from before the break belongs to the old
+        // timeline; gluing it to the next segment misaligns validation.
+        carried=0
     }
 
     /** Forget a failed first segment entirely before its conservative retry. */

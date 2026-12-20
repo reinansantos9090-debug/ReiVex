@@ -125,8 +125,14 @@ internal object DownloadFailureMessage {
                 "A conexão com o servidor foi interrompida."
             phase==Phase.CONNECTION ->
                 "O servidor ainda não aceitou a conexão do arquivo. " + safeCauseDetail(error)
-            phase==Phase.TRANSFER ->
-                "O download foi interrompido durante a transferência. " + safeCauseDetail(error)
+            phase==Phase.TRANSFER -> {
+                val cause = safeCauseDetail(error)
+                // The card truncates after about two lines: a named
+                // segment cause must come first or it is cut off exactly
+                // where it identifies the failure.
+                if (cause.startsWith("Segmento HLS")) cause
+                else "O download foi interrompido durante a transferência. " + cause
+            }
             else ->
                 "Não foi possível concluir esta etapa do download. " + safeCauseDetail(error)
         }

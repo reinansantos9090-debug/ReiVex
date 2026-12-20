@@ -130,4 +130,13 @@ class DownloadFailureMessageTest {
         assertTrue(text.contains("Atualizar link"))
         assertFalse(text.contains("DNS"))
     }
+
+    @Test fun segmentCauseComesFirstSoTheCardDoesNotTruncateIt() {
+        val text = DownloadFailureMessage.pending(
+            IOException("Segmento HLS 5/146 com conteúdo não reconhecido " +
+                "(sem criptografia declarada)"),
+            DownloadFailureMessage.Phase.TRANSFER, 1, 23_240_000)
+        assertTrue(text.startsWith("Segmento HLS 5/146"))
+        assertTrue(text.contains("nova tentativa"))
+    }
 }

@@ -98,9 +98,10 @@ internal class HlsSegmentBodyFailure(val kind: HlsSegmentBodyKind) : IOException
             "Segmento HLS em MP4 fragmentado sem a inicialização (EXT-X-MAP ausente na playlist)"
         HlsSegmentBodyKind.TS_192 ->
             "Segmento HLS em formato M2TS (pacotes de 192 bytes), ainda não suportado"
+        HlsSegmentBodyKind.TS_DISPLACED ->
+            "Segmento HLS com sincronização deslocada (IV de criptografia incorreto)"
         HlsSegmentBodyKind.UNKNOWN ->
-            "Segmento HLS com conteúdo não reconhecido (não é MPEG-TS nem MP4; " +
-                "possível criptografia não declarada na playlist)"
+            "Segmento HLS com conteúdo não reconhecido (não é MPEG-TS nem MP4)"
         else -> "Segmento HLS com conteúdo inesperado"
     }
 )
@@ -122,6 +123,8 @@ internal class HlsSegmentBodyFailure(val kind: HlsSegmentBodyKind) : IOException
 internal fun sniffHlsSegmentStream(
     input: java.io.InputStream,
     expectTs: Boolean,
+    displacedSyncIsFailure: Boolean = false,
+    keepDisplacedPrefix: Boolean = false,
     onFmp4: () -> Unit = {},
 ): java.io.InputStream {
     val prefix = ByteArray(16384)
@@ -151,9 +154,20 @@ internal fun sniffHlsSegmentStream(
             } catch (error: IOException) {
                 throw IOException("Segmento HLS comprimido inválido", error)
             }
-            sniffHlsSegmentStream(decompressed, expectTs, onFmp4)
+            sniffHlsSegmentStream(decompressed, expectTs,
+                displacedSyncIsFailure, keepDisplacedPrefix, onFmp4)
         }
-        HlsSegmentBodyKind.TS_DISPLACED -> joined(body.syncOffset)
+        HlsSegmentBodyKind.TS_DISPLACED -> when {
+            // Encrypted segment whose sync only appears displaced: the
+            // IV is wrong and the first packet is garbage. Fail so the
+            // caller can try another IV derivation instead of silently
+            // dropping a packet from every segment.
+            displacedSyncIsFailure -> throw HlsSegmentBodyFailure(body.kind)
+            // Byte-range continuation: the prefix completes the previous
+            // partial packet and must be kept.
+            keepDisplacedPrefix -> joined()
+            else -> joined(body.syncOffset)
+        }
         HlsSegmentBodyKind.FMP4 -> {
             if (expectTs) onFmp4()
             joined()
