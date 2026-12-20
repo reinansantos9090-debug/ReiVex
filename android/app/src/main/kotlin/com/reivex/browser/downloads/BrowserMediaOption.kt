@@ -37,6 +37,13 @@ internal data class BrowserMediaOption(
     /** Separate audio is known but no master was captured: enqueueing the
      * variant alone would publish a silent file as success. */
     val separateAudioUnresolved: Boolean get() = separateAudio && masterUrl.isBlank()
+    // Master to persist with the job when the job URL is the variant
+    // itself, so a deterministic segment failure can fall back to a
+    // lower variant of the same master (the old stable app completed
+    // this episode at the lower quality). Null when the job URL already
+    // is the master.
+    val hlsMasterUrlForJob: String?
+        get() = masterUrl.takeIf { it.isNotBlank() && it != downloadUrl }
 
     data class PackageNameObservation(val disposition: String, val mimeHint: String)
 
