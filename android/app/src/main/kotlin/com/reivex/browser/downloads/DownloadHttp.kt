@@ -455,7 +455,7 @@ object DownloadHttp {
 
     /**
      * Same as [range], but also accepts the RFC 9110 form with an unknown
-     * complete length ("bytes 1024-2047/*"), reported as total -1. Callers
+     * complete length (bytes 1024-2047 with a star total), reported as total -1. Callers
      * must then confirm identity/size from their stored state before
      * appending; [range] stays strict for callers that need a real total.
      */
