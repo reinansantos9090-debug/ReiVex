@@ -161,7 +161,11 @@ object DownloadHttp {
                 connection.setRequestProperty("User-Agent","ReiVex/Downloads")
                 if(closeAfterResponse)connection.setRequestProperty("Connection","close")
                 applySessionHeaders(origin,target,headers,redirectCookieProvider,connection::setRequestProperty,
-                    browserProfileBound=browserProfileBound, cookieJar=jobCookieJar)
+                    browserProfileBound=browserProfileBound, cookieJar=jobCookieJar,
+                    // CDN playback headers only on the derived resource the
+                    // manifest named; a cross-origin redirect target never
+                    // receives Origin/custom headers or the Referer path.
+                    allowCrossOriginCdnHeaders = redirects == 0 && derivedCrossHost)
                 if (sameOrigin(origin, target)) originUserAgent?.takeIf {
                     it.isNotBlank() && it.length <= 1024 && it.none { char -> char.isISOControl() }
                 }?.let { connection.setRequestProperty("User-Agent", it) }
@@ -255,7 +259,8 @@ object DownloadHttp {
     }
     internal fun applySessionHeaders(origin: URL, target: URL, headers: Map<String,String>,
         redirectCookieProvider: ((String)->String?)?, put: (String,String)->Unit,
-        browserProfileBound: Boolean = false, cookieJar: DownloadCookieJar? = null) {
+        browserProfileBound: Boolean = false, cookieJar: DownloadCookieJar? = null,
+        allowCrossOriginCdnHeaders: Boolean = false) {
         if(browserProfileBound && redirectCookieProvider==null)
             throw DownloadSessionUnavailableException()
         // Preserve legitimate source-session request headers on the exact
@@ -304,8 +309,9 @@ object DownloadHttp {
                 ?.takeIf { it.protocol in setOf("http","https") && it.host.isNotBlank() }
             val pageDowngrade = page?.protocol=="https" && target.protocol!="https"
             if(page!=null && !pageDowngrade) {
-                val path = page.path.takeIf { it.isNotBlank() && it.length<=2048 &&
-                    it.none {c->c.isISOControl() || c==' '} } ?: "/"
+                val path = if(allowCrossOriginCdnHeaders) page.path.takeIf {
+                    it.isNotBlank() && it.length<=2048 &&
+                    it.none {c->c.isISOControl() || c==' '} } ?: "/" else "/"
                 put("Referer", originHeaderValue(page) + path)
             }
             // Origin: the captured one when the player sent a well-formed
@@ -320,8 +326,9 @@ object DownloadHttp {
                     }?.let { if(it.protocol=="https" && target.protocol!="https") null
                         else originHeaderValue(it) }
                 }
-            (capturedOrigin ?: page?.takeIf { !pageDowngrade }?.let(::originHeaderValue))
-                ?.let { put("Origin", it) }
+            if(allowCrossOriginCdnHeaders)
+                (capturedOrigin ?: page?.takeIf { !pageDowngrade }?.let(::originHeaderValue))
+                    ?.let { put("Origin", it) }
             // Custom headers the player sent (playback/session markers a
             // CDN may require) reach the cross-origin CDN named by the
             // manifest, with hard limits: Authorization and Cookie never
@@ -331,7 +338,7 @@ object DownloadHttp {
             // credential origin or the page.
             val sameSite = DownloadNetworkPolicy.sameRegistrableDomain(origin.host, target.host) ||
                 (page!=null && DownloadNetworkPolicy.sameRegistrableDomain(page.host, target.host))
-            headers.forEach { (key,value) ->
+            if(allowCrossOriginCdnHeaders) headers.forEach { (key,value) ->
                 val k=key.lowercase(java.util.Locale.ROOT)
                 val safeName=key.length in 1..64 && key.all {
                     it.isLetterOrDigit() || it=='-'

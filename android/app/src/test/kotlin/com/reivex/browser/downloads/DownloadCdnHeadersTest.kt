@@ -15,7 +15,8 @@ class DownloadCdnHeadersTest {
     ): Map<String, String> {
         val result = mutableMapOf<String, String>()
         DownloadHttp.applySessionHeaders(URL(origin), URL(target), headers, provider,
-            { key, value -> result[key] = value }, cookieJar = jar)
+            { key, value -> result[key] = value }, cookieJar = jar,
+            allowCrossOriginCdnHeaders = true)
         return result
     }
 

@@ -86,9 +86,12 @@ class DownloadNetworkPolicyTest {
             "2606:4700:4700::1111", "93.184.216.34", "93.184.216.34",
         ).map { InetAddress.getByName(it) }
         val filtered = DownloadNetworkPolicy.filterPublicAddresses(mixed)
+        // Compare address bytes: hostAddress formatting (compressed vs
+        // expanded IPv6) varies by runtime and is not the contract.
         assertEquals(
-            listOf("93.184.216.34", "2606:4700:4700::1111"),
-            filtered.map { it.hostAddress },
+            listOf("93.184.216.34", "2606:4700:4700::1111")
+                .map { InetAddress.getByName(it).address.toList() },
+            filtered.map { it.address.toList() },
         )
         // No public address at all: still refused whole.
         assertTrue(DownloadNetworkPolicy.filterPublicAddresses(
