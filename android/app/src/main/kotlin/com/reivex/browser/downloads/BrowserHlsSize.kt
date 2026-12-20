@@ -46,7 +46,7 @@ internal object BrowserHlsSize {
     suspend fun fetchPlaylist(url: String, headers: Map<String, String>, prefixProbe: Boolean,
         cookieProvider: DownloadCookieProvider? = null, browserProfileBound: Boolean = false): Reply? =
         withContext(Dispatchers.IO) {
-            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = true, prefixProbe = prefixProbe,
+            fetch(url, url, headers, sizeOnly = false, allowMediaHttpDowngrade = false, prefixProbe = prefixProbe,
                 cookieProvider=cookieProvider,browserProfileBound=browserProfileBound)
                 ?.takeIf { it.text != null }
         }
@@ -111,9 +111,26 @@ internal object BrowserHlsSize {
     ): Reply? {
         val origin = URL(source)
         var endpoint = target
+        var previousHost: String? = null
         repeat(4) {
             val current = URL(endpoint)
             if (!DownloadHttp.canFollowRedirect(origin, current, allowMediaHttpDowngrade)) return null
+            // Same SSRF rule as the transfer engine: derived/cross-host hops
+            // (variant, segment sample, redirect) must be public, pinned to
+            // the validated addresses. The playlist the user opened may
+            // itself live on the LAN.
+            val crossHost = previousHost?.let { !current.host.equals(it, true) }
+                ?: !current.host.equals(origin.host, true)
+            val hopClient = if (crossHost) {
+                val pinned = runCatching {
+                    DownloadNetworkPolicy.resolvePublicAddresses(current.host)
+                }.getOrNull() ?: return null
+                client.newBuilder().dns(okhttp3.Dns { hostname ->
+                    if (hostname.equals(current.host, true)) pinned
+                    else DownloadNetworkPolicy.resolvePublicAddresses(hostname)
+                }).build()
+            } else client
+            previousHost = current.host
             val builder = Request.Builder().url(DownloadHttp.validateUrl(endpoint).toASCIIString())
                 .header("User-Agent","ReiVex/Downloads").header("Accept-Encoding","identity")
             DownloadHttp.applySessionHeaders(origin, current, headers,
@@ -124,7 +141,7 @@ internal object BrowserHlsSize {
                 }, browserProfileBound=browserProfileBound)
             if (sizeOnly) builder.header("Range", "bytes=0-0").header("Connection","close")
             if (prefixProbe) builder.header("Range", "bytes=0-65535")
-            val response = request(builder.build(), sizeOnly, prefixProbe) ?: return null
+            val response = request(builder.build(), sizeOnly, prefixProbe, hopClient) ?: return null
             val location = response.second ?: return response.first
             endpoint = runCatching { URL(current, location).toString().also { DownloadHttp.validateUrl(it) } }
                 .getOrNull() ?: return null
@@ -133,9 +150,10 @@ internal object BrowserHlsSize {
         return null
     }
 
-    private suspend fun request(request: Request, sizeOnly: Boolean, prefixProbe: Boolean): Pair<Reply, String?>? =
+    private suspend fun request(request: Request, sizeOnly: Boolean, prefixProbe: Boolean,
+        hopClient: OkHttpClient = client): Pair<Reply, String?>? =
         suspendCancellableCoroutine { continuation ->
-            val call = client.newCall(request)
+            val call = hopClient.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {

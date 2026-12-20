@@ -798,6 +798,14 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                             label = { Text("Domínio ou endereço do site") },
                             placeholder = { Text("exemplo.com") },
                             leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+                            isError = siteInput.isNotBlank() && site == null,
+                            supportingText = {
+                                Text(
+                                    if (siteInput.isNotBlank() && site == null)
+                                        "Informe um domínio válido, como exemplo.com."
+                                    else "Exemplo: exemplo.com"
+                                )
+                            },
                             singleLine = true, enabled = !clearing,
                         )
                     }
@@ -821,9 +829,9 @@ private fun BrowserPrivacySettings(onBack: () -> Unit) {
                         } else clearBrowserData(context, selected.control, selected.profileId)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (unsupported: BrowserDataUnsupportedException) {
+                    } catch (_: BrowserDataUnsupportedException) {
                         failed = true
-                        feedback = unsupported.message
+                        feedback = "Este tipo de dado não pode ser limpo neste aparelho. Nenhum dado foi apagado."
                     } catch (_: Exception) {
                         failed = true
                         feedback = "Não foi possível limpar esses dados neste aparelho."
@@ -873,7 +881,7 @@ private fun AboutSettings(onBack: () -> Unit) {
                     SettingsMessage("Código ReiVex sob Apache-2.0. Componentes de terceiros têm suas próprias licenças.")
                     SettingsFlatRow(Icons.Rounded.Info, "Licenças e créditos") { page = AboutPage.CREDITS }
                     SettingsFlatRow(Icons.Rounded.Build, "Repositório oficial") { open("https://github.com/reinansantos9090-debug/ReiVex") }
-                    SettingsFlatRow(Icons.Rounded.Archive, "Versões oficiais") { open("https://github.com/reinansantos9090-debug/ReiVex/actions") }
+                    SettingsFlatRow(Icons.Rounded.Archive, "Compilações (GitHub Actions)", "Artefatos de CI, não versões publicadas") { open("https://github.com/reinansantos9090-debug/ReiVex/actions") }
                     SettingsFlatRow(Icons.Rounded.Shield, "Privacidade e tratamento de dados") { page = AboutPage.PRIVACY }
                     failure?.let { SettingsMessage(it, error = true) }
                 }

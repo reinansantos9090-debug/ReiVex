@@ -66,7 +66,7 @@ internal fun AppAppearanceControls() {
     if (Build.VERSION.SDK_INT >= 31) {
         SettingsIconToggleRow(
             title = "Cores dinâmicas",
-            description = "Usar as cores do papel de parede no aplicativo",
+            description = "Usar as cores do papel de parede no aplicativo, incluindo o navegador",
             checked = dynamic,
             enabled = true,
             icon = Icons.Rounded.Palette,
