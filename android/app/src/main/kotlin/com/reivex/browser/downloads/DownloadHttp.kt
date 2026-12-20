@@ -120,7 +120,14 @@ object DownloadHttp {
                             throw IOException("Destino de rede local bloqueado para recurso indicado por documento remoto.")
                         null
                     }
-                    else -> DownloadNetworkPolicy.resolvePublicAddresses(target.host).also {
+                    else -> try {
+                        DownloadNetworkPolicy.resolvePublicAddresses(target.host)
+                    } catch (error: UnknownHostException) {
+                        // Cross-host pre-resolution (redirect/derived HLS
+                        // resource) must carry the same DNS stage as a
+                        // connect-time lookup, not surface as UNDETERMINED.
+                        throw DownloadDnsLookupFailure(redirects > 0 || derivedCrossHost, error)
+                    }.also {
                         validatedHosts[target.host.lowercase(java.util.Locale.ROOT)] = it
                     }
                 }

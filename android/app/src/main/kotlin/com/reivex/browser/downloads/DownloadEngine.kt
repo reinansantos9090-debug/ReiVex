@@ -1119,7 +1119,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS), itemConnections, confirmedStatus,
         ) else null
         val retryLimit = preferredProfileRetries(preferences)
-        val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit)
+        val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit) ||
+            downloadDnsRetryExhausted(attempts, item.bytes, error is java.net.UnknownHostException)
         val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
         val beforeBody = phase == DownloadFailureMessage.Phase.CONNECTION
         if (meta != null && item.state == "DOWNLOADING" &&

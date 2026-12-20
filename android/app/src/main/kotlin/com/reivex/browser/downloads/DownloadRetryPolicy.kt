@@ -20,6 +20,14 @@ internal fun downloadRetryLimitReached(
     attempts > DOWNLOAD_STORAGE_RETRY_LIMIT
 else configuredNetworkLimit > 0 && attempts > configuredNetworkLimit
 
+internal const val DOWNLOAD_DNS_RETRY_LIMIT = 12
+
+/** A host that never resolved and delivered nothing is a dead/derived host,
+ * not unstable network: stop after a bounded number of attempts so the item
+ * reaches ERROR (where link renewal is offered) instead of WAITING forever. */
+internal fun downloadDnsRetryExhausted(attempts: Int, receivedBytes: Long, dnsFailure: Boolean): Boolean =
+    dnsFailure && receivedBytes == 0L && attempts > DOWNLOAD_DNS_RETRY_LIMIT
+
 internal fun downloadQueueDeadlineAt(earliestStart: Long,nextAttempt: Long,serverRetryUntil: Long): Long =
     maxOf(earliestStart.coerceAtLeast(0L),nextAttempt.coerceAtLeast(0L),serverRetryUntil.coerceAtLeast(0L))
 

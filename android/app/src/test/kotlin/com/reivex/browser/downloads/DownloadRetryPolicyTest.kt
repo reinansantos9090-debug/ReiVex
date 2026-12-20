@@ -54,6 +54,13 @@ class DownloadRetryPolicyTest {
         assertTrue(DownloadFailureMessage.storageExhausted().contains("reautorize a pasta"))
     }
 
+    @Test fun dnsFailureWithNoBytesStopsInsteadOfWaitingForever() {
+        assertFalse(downloadDnsRetryExhausted(12,0L,true))
+        assertTrue(downloadDnsRetryExhausted(13,0L,true))
+        assertFalse(downloadDnsRetryExhausted(50,1024L,true))
+        assertFalse(downloadDnsRetryExhausted(50,0L,false))
+    }
+
     @org.junit.Test fun adaptiveTransportKeepsServerRetryAfterForTransientHttpStatus() {
         listOf(408, 425, 429, 500, 503, 504, 599).forEach { status ->
             val failure = org.junit.Assert.assertThrows(DownloadRetryableHttpFailure::class.java) {
