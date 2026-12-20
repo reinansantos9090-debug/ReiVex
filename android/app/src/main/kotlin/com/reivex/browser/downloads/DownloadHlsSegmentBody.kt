@@ -178,6 +178,11 @@ internal fun sniffHlsSegmentStream(
                 displacedSyncIsFailure, keepDisplacedPrefix, onFmp4)
         }
         HlsSegmentBodyKind.TS_DISPLACED -> when {
+            // Clear TS inside an image wrapper: chunk CRC/IEND bytes trail
+            // the payload, so go through full-body recovery (which trims
+            // to whole packets) instead of gluing the trailer.
+            expectTs && !keepDisplacedPrefix && hlsImageHeaderLength(head) != null ->
+                recoverTransformedTs(head, input, HlsSegmentBodyKind.IMAGE_WRAPPED)
             // Encrypted segment whose sync only appears displaced: the
             // IV is wrong and the first packet is garbage. Fail so the
             // caller can try another IV derivation instead of silently
@@ -561,7 +566,18 @@ private fun hlsTrimToPackets(bytes: ByteArray): ByteArray {
  * image is never saved as video.
  */
 internal fun hlsRecoverSegmentBytes(bytes: ByteArray, depth: Int = 0): ByteArray? {
-    if (bytes.size < 8 * 188) return null
+    if (bytes.size < 8 * 188) {
+        // A compressed segment can be far smaller than its TS payload.
+        if (depth >= 2) return null
+        val inflated = hlsInflateBounded(bytes)
+            ?: try {
+                java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(bytes)).readBytes()
+            } catch (_: Exception) { null }
+            ?: try {
+                org.brotli.dec.BrotliInputStream(java.io.ByteArrayInputStream(bytes)).readBytes()
+            } catch (_: Exception) { null }
+        return inflated?.let { hlsRecoverSegmentBytes(it, depth + 1) }
+    }
     val layout = hlsParsePng(bytes)
     val structured = ArrayList<Int>()
     layout?.let {
