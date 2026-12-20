@@ -203,7 +203,6 @@ internal fun sniffHlsSegmentStream(
         HlsSegmentBodyKind.UNKNOWN, HlsSegmentBodyKind.IMAGE_WRAPPED -> {
             if (!expectTs) joined()
             else recoverTransformedTs(head, input, body.kind)
-                ?: throw HlsSegmentBodyFailure(body.kind, hlsMagicDetail(head))
         }
         HlsSegmentBodyKind.ZSTD -> throw HlsSegmentBodyFailure(body.kind)
         HlsSegmentBodyKind.TS, HlsSegmentBodyKind.EMPTY -> joined()
@@ -274,13 +273,31 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
         }
     }
     // Header-only overfit must not pass: real TS carries PES/PSI
-    // signatures inside the window, a wrong mask destroys them.
-    if (signatures == 0) return false
+    // signatures inside the window, a wrong mask destroys them. A large
+    // window with near-perfect continuity is equally decisive (some
+    // encoders emit no PUSI/PAT inside a short window).
+    if (signatures == 0 &&
+        !(packets >= 64 && transitions >= 40 && goodTransitions * 20 >= transitions * 19))
+        return false
     return transitions == 0 || goodTransitions * 10 >= transitions * 9
 }
 
-private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
-    val packets = (head.size - offset) / 188
+private enum class HlsMaskOp { XOR, SUB, ADD }
+
+private fun hlsMaskDecode(cipher: Int, key: Int, op: HlsMaskOp): Int = when (op) {
+    HlsMaskOp.XOR -> cipher xor key
+    HlsMaskOp.SUB -> (cipher - key) and 0xff
+    HlsMaskOp.ADD -> (cipher + key) and 0xff
+}
+
+private fun hlsMaskKeyForSync(cipher: Int, op: HlsMaskOp): Int = when (op) {
+    HlsMaskOp.XOR -> cipher xor 0x47
+    HlsMaskOp.SUB -> (cipher - 0x47) and 0xff
+    HlsMaskOp.ADD -> (0x47 - cipher) and 0xff
+}
+
+private fun hlsMaskScore(head: ByteArray, offset: Int, key: ByteArray, op: HlsMaskOp): Int {
+    val packets = minOf((head.size - offset) / 188, 48)
     var score = 0
     val lastCc = HashMap<Int, Int>()
     val pids = HashSet<Int>()
@@ -288,7 +305,8 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
         val at = offset + packet * 188
         fun u(i: Int): Int {
             val pos = at + i - offset
-            return (head[at + i].toInt() xor key[pos % key.size].toInt()) and 0xff
+            return hlsMaskDecode(head[at + i].toInt() and 0xff,
+                key[pos % key.size].toInt() and 0xff, op)
         }
         if (u(0) == 0x47) score += 20 else score -= 20
         val control = (u(3) shr 4) and 0x3
@@ -297,7 +315,6 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
         if (control >= 2) {
             val adaptation = u(4)
             if (adaptation <= if (control == 3) 182 else 183) score += 2
-            // Adaptation stuffing is 0xFF: a strong known-plaintext crib.
             if (adaptation > 1 && at + 6 < head.size && u(6) == 0xff) score += 2
             var stuffing = 0
             for (i in 6..minOf(4 + adaptation, 40)) {
@@ -305,11 +322,12 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
             }
             score += stuffing
         }
-        // PES start code on payload-unit-start packets.
-        if ((u(1) and 0x40) != 0 && control == 1 && at + 6 < head.size &&
-            u(4) == 0 && u(5) == 0 && u(6) == 1) score += 12
-        // PID set stays small and continuity counters advance: the
-        // discriminators that pin the residues sync cribs cannot.
+        if ((u(1) and 0x40) != 0 && control in 1..3 && at + 6 < head.size) {
+            val payloadAt = if (control == 1) 4 else 5 + u(4)
+            if (payloadAt in 4..180 && at + payloadAt + 2 < head.size &&
+                u(payloadAt) == 0 && u(payloadAt + 1) == 0 && u(payloadAt + 2) == 1)
+                score += 12
+        }
         val pid = ((u(1) and 0x1f) shl 8) or u(2)
         if (pid in pids) score += 4 else if (pids.size < 8) score += 1
         pids += pid
@@ -326,122 +344,374 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
     return score
 }
 
+internal data class HlsMaskSolution(val offset: Int, val key: ByteArray, val op: HlsMaskOp)
+
 /**
- * Recover a repeating-XOR mask (the documented anime-CDN obfuscation:
- * fake image header + XOR, preview segments clear) from the known TS
- * sync byte every 188 bytes plus header scoring. Generic per segment:
- * no site mask is hardcoded, so mask rotation is survived. Returns the
- * payload offset and mask only if the strict gate passes.
+ * Recover a repeating mask (XOR, or modular add/subtract) at any payload
+ * offset. The previous solver only tried offsets {0,8,67,70} for masks
+ * longer than one byte, so a real PNG wrapper (IHDR/chunks/IEND/padding
+ * before the payload) guaranteed failure. Now every offset up to 8 KiB
+ * is pre-filtered by sync-byte consistency -- for a wrong offset/length
+ * the key bytes implied by the 0x47 sync every 188 bytes contradict each
+ * other almost immediately -- and only consistent candidates pay for
+ * coordinate ascent and the strict TS gate.
  */
-internal fun hlsSolveXorMask(head: ByteArray): Pair<Int, ByteArray>? {
-    val structured = sortedSetOf(0, 67, 70)
+internal fun hlsSolveMask(
+    head: ByteArray,
+    extraOffsets: Collection<Int> = emptyList(),
+): HlsMaskSolution? {
+    val structured = sortedSetOf(0, 33, 67, 70)
     hlsImageHeaderLength(head)?.let { structured += it }
-    val lengths = intArrayOf(1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
-    for (length in lengths) {
-        val offsets = if (length == 1) (0..4096).toList() else structured.toList()
-        for (offset in offsets) {
-            if (head.size - offset < 8 * 188) continue
-            val key = ByteArray(length)
-            val known = BooleanArray(length)
-            var packet = 0
-            while (offset + packet * 188 < head.size) {
-                val residue = (packet * 188) % length
-                if (!known[residue]) {
-                    key[residue] = (head[offset + packet * 188].toInt() xor 0x47).toByte()
-                    known[residue] = true
-                }
-                packet++
+    structured += extraOffsets.filter { it in 0 until head.size }
+    val scanLengths = intArrayOf(1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
+    val structuredLengths = intArrayOf(1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 14, 16, 20, 24, 28, 32, 40, 48, 56, 64, 96, 128)
+
+    fun attempt(offset: Int, length: Int, op: HlsMaskOp): HlsMaskSolution? {
+        if (head.size - offset < 8 * 188) return null
+        val key = ByteArray(length)
+        val known = BooleanArray(length)
+        var packet = 0
+        while (offset + packet * 188 < head.size && packet < 96) {
+            val residue = (packet * 188) % length
+            val implied = hlsMaskKeyForSync(head[offset + packet * 188].toInt() and 0xff, op)
+            if (known[residue]) {
+                if ((key[residue].toInt() and 0xff) != implied) return null
+            } else {
+                key[residue] = implied.toByte()
+                known[residue] = true
             }
-            if (length > 1) {
-                // Coordinate ascent on header score for the residues the
-                // sync cribs did not fix.
-                repeat(3) {
-                    for (residue in 0 until length) {
-                        var best = key[residue]
-                        var bestScore = hlsXorScore(head, offset, key)
-                        for (candidate in 0..255) {
-                            if (candidate == (best.toInt() and 0xff)) continue
-                            key[residue] = candidate.toByte()
-                            val score = hlsXorScore(head, offset, key)
-                            if (score > bestScore) {
-                                bestScore = score
-                                best = candidate.toByte()
-                            }
+            packet++
+        }
+        if (length > 1) {
+            // Header sanity before paying for ascent: with sync residues
+            // fixed, a real transform already scores clearly positive.
+            if (hlsMaskScore(head, offset, key, op) < 0) return null
+            repeat(3) {
+                for (residue in 0 until length) {
+                    if (known[residue]) continue
+                    var best = key[residue]
+                    var bestScore = hlsMaskScore(head, offset, key, op)
+                    for (candidate in 0..255) {
+                        if (candidate == (best.toInt() and 0xff)) continue
+                        key[residue] = candidate.toByte()
+                        val score = hlsMaskScore(head, offset, key, op)
+                        if (score > bestScore) {
+                            bestScore = score
+                            best = candidate.toByte()
                         }
-                        key[residue] = best
                     }
+                    key[residue] = best
                 }
             }
-            val plain = ByteArray(head.size - offset) { i ->
-                (head[offset + i].toInt() xor key[i % length].toInt()).toByte()
+        }
+        val window = minOf(head.size - offset, 65536)
+        val plain = ByteArray(window) { i ->
+            hlsMaskDecode(head[offset + i].toInt() and 0xff,
+                key[i % length].toInt() and 0xff, op).toByte()
+        }
+        return if (hlsTsWindowValid(plain)) HlsMaskSolution(offset, key, op) else null
+    }
+
+    // Structured offsets first, all ops and lengths.
+    for (op in HlsMaskOp.values())
+        for (length in structuredLengths)
+            for (offset in structured)
+                attempt(offset, length, op)?.let { return it }
+    // Then scan every offset for XOR (the documented transform).
+    val maxOffset = minOf(8192, head.size - 8 * 188)
+    if (maxOffset > 0) {
+        for (length in scanLengths)
+            for (offset in 0..maxOffset) {
+                if (offset in structured) continue
+                attempt(offset, length, HlsMaskOp.XOR)?.let { return it }
             }
-            if (hlsTsWindowValid(plain)) return offset to key
+    }
+    return null
+}
+
+internal fun hlsSolveXorMask(head: ByteArray): Pair<Int, ByteArray>? =
+    hlsSolveMask(head)?.takeIf { it.op == HlsMaskOp.XOR }?.let { it.offset to it.key }
+
+private fun hlsApplyMask(bytes: ByteArray, solution: HlsMaskSolution): ByteArray =
+    ByteArray(bytes.size - solution.offset) { i ->
+        hlsMaskDecode(bytes[solution.offset + i].toInt() and 0xff,
+            solution.key[i % solution.key.size].toInt() and 0xff, solution.op).toByte()
+    }
+
+/** Parsed PNG chunk layout: offsets only, never chunk text. */
+internal class HlsPngLayout(
+    val width: Int, val height: Int, val bitDepth: Int, val colorType: Int,
+    val chunkEnds: List<Int>, val iendEnd: Int?,
+    val idat: ByteArray?, val ancillary: List<ByteArray>,
+)
+
+internal fun hlsParsePng(bytes: ByteArray): HlsPngLayout? {
+    if (bytes.size < 8) return null
+    val signature = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)
+    for (i in 0 until 8) if (bytes[i] != signature[i]) return null
+    fun u32(at: Int): Long =
+        ((bytes[at].toLong() and 0xff) shl 24) or ((bytes[at + 1].toLong() and 0xff) shl 16) or
+            ((bytes[at + 2].toLong() and 0xff) shl 8) or (bytes[at + 3].toLong() and 0xff)
+    var width = 0; var height = 0; var bitDepth = 0; var colorType = 0
+    val ends = ArrayList<Int>()
+    var iendEnd: Int? = null
+    val idat = java.io.ByteArrayOutputStream()
+    var hasIdat = false
+    val ancillary = ArrayList<ByteArray>()
+    var at = 8
+    var chunks = 0
+    while (at + 12 <= bytes.size && chunks < 4096) {
+        val length = u32(at)
+        if (length > bytes.size.toLong()) break
+        val type = String(bytes, at + 4, 4, Charsets.US_ASCII)
+        val dataStart = at + 8
+        val dataEnd = dataStart + length.toInt()
+        if (dataEnd + 4 > bytes.size) break
+        when (type) {
+            "IHDR" -> if (length >= 13) {
+                width = u32(dataStart).toInt(); height = u32(dataStart + 4).toInt()
+                bitDepth = bytes[dataStart + 8].toInt() and 0xff
+                colorType = bytes[dataStart + 9].toInt() and 0xff
+            }
+            "IDAT" -> { hasIdat = true; idat.write(bytes, dataStart, length.toInt()) }
+            "IEND" -> iendEnd = dataEnd + 4
+            "PLTE", "tRNS", "gAMA", "cHRM", "sRGB", "iCCP", "sBIT", "bKGD",
+            "hIST", "pHYs", "sPLT", "tIME" -> Unit
+            else -> if (length in 1..(64 * 1024 * 1024))
+                ancillary += bytes.copyOfRange(dataStart, dataEnd)
+        }
+        at = dataEnd + 4
+        ends += at
+        chunks++
+        if (type == "IEND") break
+    }
+    if (chunks == 0) return null
+    return HlsPngLayout(width, height, bitDepth, colorType, ends, iendEnd,
+        if (hasIdat) idat.toByteArray() else null, ancillary)
+}
+
+private fun hlsInflateBounded(data: ByteArray, cap: Int = 128 * 1024 * 1024): ByteArray? =
+    try {
+        val inflater = java.util.zip.Inflater()
+        inflater.setInput(data)
+        val out = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        while (!inflater.finished()) {
+            val n = inflater.inflate(buffer)
+            if (n == 0) {
+                if (inflater.needsInput() || inflater.needsDictionary()) break
+            } else {
+                out.write(buffer, 0, n)
+                if (out.size() > cap) return null
+            }
+        }
+        inflater.end()
+        out.toByteArray().takeIf { it.isNotEmpty() }
+    } catch (_: Exception) { null }
+
+/** Undo PNG scanline filters so TS hidden in pixels becomes contiguous. */
+private fun hlsUnfilterPng(layout: HlsPngLayout, inflated: ByteArray): ByteArray? {
+    val channels = when (layout.colorType) {
+        0, 3 -> 1; 2 -> 3; 4 -> 2; 6 -> 4; else -> return null
+    }
+    if (layout.bitDepth != 8 && layout.bitDepth != 16) return null
+    val bpp = channels * (layout.bitDepth / 8)
+    val rowBytes = layout.width.toLong() * bpp
+    if (layout.width <= 0 || layout.height <= 0 || rowBytes > 64 * 1024 * 1024) return null
+    val stride = rowBytes.toInt() + 1
+    if (inflated.size < stride * layout.height) return null
+    val out = ByteArray(rowBytes.toInt() * layout.height)
+    var previous = ByteArray(rowBytes.toInt())
+    for (row in 0 until layout.height) {
+        val filter = inflated[row * stride].toInt() and 0xff
+        val line = inflated.copyOfRange(row * stride + 1, row * stride + 1 + rowBytes.toInt())
+        for (i in line.indices) {
+            val left = if (i >= bpp) line[i - bpp].toInt() and 0xff else 0
+            val up = previous[i].toInt() and 0xff
+            val upLeft = if (i >= bpp) previous[i - bpp].toInt() and 0xff else 0
+            val predictor = when (filter) {
+                0 -> 0; 1 -> left; 2 -> up; 3 -> (left + up) / 2
+                4 -> {
+                    val p = left + up - upLeft
+                    val pa = kotlin.math.abs(p - left)
+                    val pb = kotlin.math.abs(p - up)
+                    val pc = kotlin.math.abs(p - upLeft)
+                    if (pa <= pb && pa <= pc) left else if (pb <= pc) up else upLeft
+                }
+                else -> return null
+            }
+            line[i] = ((line[i].toInt() and 0xff) + predictor).toByte()
+        }
+        line.copyInto(out, row * rowBytes.toInt())
+        previous = line
+    }
+    return out
+}
+
+private fun hlsTrimToPackets(bytes: ByteArray): ByteArray {
+    val whole = bytes.size / 188 * 188
+    return if (whole >= 8 * 188 && whole < bytes.size) bytes.copyOf(whole) else bytes
+}
+
+/**
+ * Try every documented reversal on a complete segment body. A candidate
+ * is accepted only through the strict TS gate, so a block page or a real
+ * image is never saved as video.
+ */
+internal fun hlsRecoverSegmentBytes(bytes: ByteArray, depth: Int = 0): ByteArray? {
+    if (bytes.size < 8 * 188) return null
+    val layout = hlsParsePng(bytes)
+    val structured = ArrayList<Int>()
+    layout?.let {
+        structured += it.chunkEnds
+        it.iendEnd?.let { end ->
+            structured += end
+            var padded = end
+            while (padded < bytes.size && bytes[padded] == 0xff.toByte()) padded++
+            if (padded > end) structured += padded
+        }
+    }
+    // Clear TS at any offset (wrapper header, IEND, padding).
+    val clearOffsets = (structured + listOf(0) + listOfNotNull(hlsImageHeaderLength(bytes)))
+        .distinct().sorted()
+    for (offset in clearOffsets) {
+        if (offset in 0 until bytes.size - 8 * 188 &&
+            hlsTsWindowValid(bytes, offset))
+            return hlsTrimToPackets(bytes.copyOfRange(offset, bytes.size))
+    }
+    // Repeating mask at structured or scanned offsets.
+    hlsSolveMask(bytes, structured)?.let { solution ->
+        return hlsTrimToPackets(hlsApplyMask(bytes, solution))
+    }
+    if (depth >= 2) return null
+    // PNG-carried payloads: ancillary chunks, IDAT raw and unfiltered.
+    if (layout != null) {
+        val candidates = ArrayList<ByteArray>()
+        for (chunk in layout.ancillary) {
+            candidates += chunk
+            val nul = chunk.indexOf(0)
+            val payload = if (nul in 0 until chunk.size - 1)
+                chunk.copyOfRange(nul + 1, chunk.size) else chunk
+            candidates += payload
+            hlsInflateBounded(payload)?.let { candidates += it }
+            runCatching {
+                java.util.Base64.getMimeDecoder().decode(
+                    String(payload, Charsets.US_ASCII).trim())
+            }.getOrNull()?.takeIf { it.size >= 8 * 188 }?.let { candidates += it }
+        }
+        layout.idat?.let { idat ->
+            hlsInflateBounded(idat)?.let { inflated ->
+                candidates += inflated
+                hlsUnfilterPng(layout, inflated)?.let { candidates += it }
+            }
+        }
+        for (candidate in candidates)
+            hlsRecoverSegmentBytes(candidate, depth + 1)?.let { return it }
+    }
+    // Compression at wrapper offsets (zlib/gzip/brotli without header).
+    for (offset in clearOffsets) {
+        if (offset >= bytes.size) continue
+        val slice = if (offset == 0) bytes else bytes.copyOfRange(offset, bytes.size)
+        val inflated = hlsInflateBounded(slice)
+            ?: try {
+                java.util.zip.GZIPInputStream(java.io.ByteArrayInputStream(slice))
+                    .readBytes().takeIf { it.size in 8 * 188..128 * 1024 * 1024 }
+            } catch (_: Exception) { null }
+            ?: try {
+                org.brotli.dec.BrotliInputStream(java.io.ByteArrayInputStream(slice))
+                    .readBytes().takeIf { it.size in 8 * 188..128 * 1024 * 1024 }
+            } catch (_: Exception) { null }
+        if (inflated != null)
+            hlsRecoverSegmentBytes(inflated, depth + 1)?.let { return it }
+    }
+    // Cheap byte transforms on wrapper slices.
+    for (offset in clearOffsets) {
+        if (offset >= bytes.size - 8 * 188) continue
+        val slice = bytes.copyOfRange(offset, bytes.size)
+        val transforms: List<(ByteArray) -> ByteArray> = listOf(
+            { b -> ByteArray(b.size) { (b[it].toInt() xor 0xff).toByte() } },
+            { b -> ByteArray(b.size) { val v = b[it].toInt() and 0xff; ((v shl 4) or (v shr 4)).toByte() } },
+            { b -> ByteArray(b.size) { Integer.reverse(b[it].toInt() and 0xff).ushr(24).toByte() } },
+        ) + (1..7).map { shift ->
+            { b: ByteArray -> ByteArray(b.size) {
+                val v = b[it].toInt() and 0xff
+                ((v shl shift) or (v shr (8 - shift))).toByte()
+            } }
+        } + listOf(2, 4, 8, 16, 32, 64, 128, 188, 256, 512, 1024).map { block ->
+            { b: ByteArray ->
+                val out = b.copyOf()
+                var start = 0
+                while (start < b.size) {
+                    val end = minOf(start + block, b.size)
+                    for (i in 0 until (end - start) / 2) {
+                        val tmp = out[start + i]
+                        out[start + i] = out[end - 1 - i]
+                        out[end - 1 - i] = tmp
+                    }
+                    start += block
+                }
+                out
+            }
+        }
+        for (transform in transforms) {
+            val candidate = transform(slice)
+            if (hlsTsWindowValid(candidate)) return hlsTrimToPackets(candidate)
         }
     }
     return null
 }
 
-private class HlsXorInputStream(
-    private val input: java.io.InputStream,
-    private val key: ByteArray,
-    private var position: Long,
-) : java.io.InputStream() {
-    override fun read(): Int {
-        val value = input.read()
-        if (value < 0) return -1
-        val out = value xor (key[(position % key.size).toInt()].toInt() and 0xff)
-        position++
-        return out
+/** Safe, decisive diagnosis for the card: sizes/layout only, no content. */
+internal fun hlsBodyDiagnosis(bytes: ByteArray): String {
+    val size = if (bytes.size >= 1024 * 1024)
+        "%.1f MB".format(java.util.Locale.ROOT, bytes.size / 1048576.0)
+    else "${bytes.size / 1024} KB"
+    val counts = IntArray(256)
+    val sample = minOf(bytes.size, 65536)
+    for (i in 0 until sample) counts[bytes[i].toInt() and 0xff]++
+    var entropy = 0.0
+    for (count in counts) if (count > 0) {
+        val p = count.toDouble() / sample
+        entropy -= p * (kotlin.math.ln(p) / kotlin.math.ln(2.0))
     }
-
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
-        val count = input.read(buffer, offset, length)
-        if (count <= 0) return count
-        for (i in 0 until count) {
-            buffer[offset + i] = (buffer[offset + i].toInt() xor
-                key[((position + i) % key.size).toInt()].toInt()).toByte()
-        }
-        position += count
-        return count
-    }
-
-    override fun close() = input.close()
+    val layout = hlsParsePng(bytes)
+    val png = if (layout == null) "sem PNG válido"
+    else "PNG ${layout.width}×${layout.height}, IEND em ${layout.iendEnd ?: -1}, " +
+        "restam ${layout.iendEnd?.let { bytes.size - it } ?: 0} bytes"
+    return "$size recebidos, $png, entropia " +
+        "%.1f".format(java.util.Locale.ROOT, entropy) +
+        ", resto mod188=${bytes.size % 188}"
 }
 
 /**
  * Last-resort recovery for an unknown binary segment where TS was
- * expected: repeating-XOR reversal, then trial deflate/brotli decode
- * (a server ignoring `Accept-Encoding: identity`). Every candidate is
- * accepted only through the strict TS gate / re-classification, before
- * any byte is committed by the caller.
+ * expected. The whole segment is read (bounded) because the payload may
+ * start after PNG chunks/IEND/padding or live inside IDAT -- none of
+ * which a 16 KiB head window can judge. Every candidate must pass the
+ * strict TS gate before any byte is committed by the caller; failure
+ * throws with a safe size/layout diagnosis for the card.
  */
 private fun recoverTransformedTs(
     head: ByteArray,
     input: java.io.InputStream,
     kind: HlsSegmentBodyKind,
-): java.io.InputStream? {
-    hlsSolveXorMask(head)?.let { (offset, key) ->
-        val plain = ByteArray(head.size - offset) { i ->
-            (head[offset + i].toInt() xor key[i % key.size].toInt()).toByte()
-        }
-        return java.io.SequenceInputStream(
-            java.io.ByteArrayInputStream(plain),
-            HlsXorInputStream(input, key, plain.size.toLong()),
-        )
+): java.io.InputStream {
+    val cap = 64 * 1024 * 1024
+    val out = java.io.ByteArrayOutputStream()
+    out.write(head)
+    val buffer = ByteArray(64 * 1024)
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) break
+        out.write(buffer, 0, n)
+        if (out.size() > cap)
+            throw HlsSegmentBodyFailure(kind,
+                "mais de 64 MB recebidos sem formato reconhecido")
     }
-    // Trial decode: zlib by its header check, otherwise brotli (which
-    // has no magic). A failed trial throws the original failure, so
-    // consuming the stream is safe.
-    val joined = java.io.SequenceInputStream(java.io.ByteArrayInputStream(head), input)
-    val zlib = head.size >= 2 && (head[0].toInt() and 0x0f) == 8 &&
-        (((head[0].toInt() and 0xff) shl 8) or (head[1].toInt() and 0xff)) % 31 == 0
-    val decoded = if (zlib) java.util.zip.InflaterInputStream(joined)
-        else org.brotli.dec.BrotliInputStream(joined)
-    return try {
-        sniffHlsSegmentStream(decoded, expectTs = true)
-    } catch (_: Exception) {
-        null
-    }
+    val bytes = out.toByteArray()
+    val recovered = hlsRecoverSegmentBytes(bytes)
+        ?: throw HlsSegmentBodyFailure(kind, hlsBodyDiagnosis(bytes))
+    return java.io.ByteArrayInputStream(recovered)
 }
 
 /**
