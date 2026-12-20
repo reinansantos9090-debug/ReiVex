@@ -491,23 +491,24 @@ internal fun hlsParsePng(bytes: ByteArray): HlsPngLayout? {
 }
 
 private fun hlsInflateBounded(data: ByteArray, cap: Int = 128 * 1024 * 1024): ByteArray? {
-    return try {
-        val inflater = java.util.zip.Inflater()
-        inflater.setInput(data)
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (!inflater.finished()) {
-            val n = inflater.inflate(buffer)
-            if (n == 0) {
-                if (inflater.needsInput() || inflater.needsDictionary()) break
-            } else {
+    for (nowrap in listOf(false, true)) {
+        try {
+            val inflater = java.util.zip.Inflater(nowrap)
+            inflater.setInput(data)
+            val out = java.io.ByteArrayOutputStream()
+            val buffer = ByteArray(64 * 1024)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(buffer)
+                if (n == 0) break
                 out.write(buffer, 0, n)
-                if (out.size() > cap) return null
+                if (out.size() > cap) { inflater.end(); return null }
             }
-        }
-        inflater.end()
-        out.toByteArray().takeIf { it.isNotEmpty() }
-    } catch (_: Exception) { null }
+            inflater.end()
+            val result = out.toByteArray()
+            if (result.isNotEmpty()) return result
+        } catch (_: Exception) { /* try raw deflate next */ }
+    }
+    return null
 }
 
 /** Undo PNG scanline filters so TS hidden in pixels becomes contiguous. */
@@ -710,7 +711,7 @@ private fun recoverTransformedTs(
                 "mais de 64 MB recebidos sem formato reconhecido")
     }
     val bytes = out.toByteArray()
-    val recovered = hlsRecoverSegmentBytes(bytes)
+    val recovered = hlsRecoverSegmentBytes(bytes)?.let { hlsTrimToPackets(it) }
         ?: throw HlsSegmentBodyFailure(kind, hlsBodyDiagnosis(bytes))
     return java.io.ByteArrayInputStream(recovered)
 }
