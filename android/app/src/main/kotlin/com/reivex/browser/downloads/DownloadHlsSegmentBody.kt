@@ -307,7 +307,6 @@ private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
     }
     return score
 }
-}
 
 /**
  * Recover a repeating-XOR mask (the documented anime-CDN obfuscation:
