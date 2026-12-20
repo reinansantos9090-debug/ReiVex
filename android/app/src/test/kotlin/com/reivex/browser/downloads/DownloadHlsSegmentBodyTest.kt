@@ -87,6 +87,48 @@ class DownloadHlsSegmentBodyTest {
         )
     }
 
+    private fun bigTs(packets: Int = 100): ByteArray =
+        (0 until packets).fold(ByteArray(0)) { acc, i -> acc + tsPacket(i) }
+
+    @Test fun recoversXor16MaskBehindFakePngHeader() {
+        // Documented anime-CDN shape: preview clear, then fake PNG header
+        // + repeating 16-byte XOR mask, no EXT-X-KEY declared.
+        val mask = byteArrayOf(0x3a, 0x91.toByte(), 0x07, 0xc4.toByte(), 0x55, 0xaa.toByte(),
+            0x12, 0x6e, 0xf0.toByte(), 0x2b, 0x88.toByte(), 0x41, 0x9d.toByte(), 0x03, 0x77, 0xe2.toByte())
+        val plain = bigTs()
+        val wrapped = byteArrayOf(0x89.toByte(), 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) +
+            ByteArray(plain.size) { i -> (plain[i].toInt() xor mask[i % 16].toInt()).toByte() }
+        assertEquals(HlsSegmentBodyKind.IMAGE_WRAPPED, classifyHlsSegmentBody(wrapped).kind)
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun recoversSingleByteXorWithoutHeader() {
+        val plain = bigTs()
+        val wrapped = ByteArray(plain.size) { i -> (plain[i].toInt() xor 0x5a).toByte() }
+        val out = sniffHlsSegmentStream(ByteArrayInputStream(wrapped), expectTs = true).readBytes()
+        assertArrayEquals(plain, out)
+    }
+
+    @Test fun randomBinaryIsNotReversedIntoFakeTs() {
+        val random = ByteArray(16384) { (it * 1103515245 ushr 13 % 251).toByte() }
+        assertThrows(HlsSegmentBodyFailure::class.java) {
+            sniffHlsSegmentStream(ByteArrayInputStream(random), expectTs = true)
+        }
+    }
+
+    @Test fun decodesDeflateContentEncodingAndTrialZlib() {
+        val plain = bigTs()
+        val sink = ByteArrayOutputStream()
+        java.util.zip.DeflaterOutputStream(sink).use { it.write(plain) }
+        val compressed = sink.toByteArray()
+        assertArrayEquals(plain, hlsDecodeContentEncoding(
+            ByteArrayInputStream(compressed), "deflate").readBytes())
+        // No header: zlib magic trial in the sniff.
+        assertArrayEquals(plain, sniffHlsSegmentStream(
+            ByteArrayInputStream(compressed), expectTs = true).readBytes())
+    }
+
     @Test fun emptyBodyPassesThroughToExistingEmptyCheck() {
         assertEquals(HlsSegmentBodyKind.EMPTY, classifyHlsSegmentBody(ByteArray(0)).kind)
         assertEquals(

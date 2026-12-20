@@ -125,6 +125,22 @@ class DownloadRetryPolicyTest {
         assertTrue(error.message!!.contains("resposta vazia"))
     }
 
+    @Test fun deterministicStreakCapsOnlyWithoutProgress() {
+        val body = IOException("Segmento HLS 5/146 com conteúdo não reconhecido")
+        var streak = 0
+        var mark: String? = null
+        repeat(13) {
+            streak = downloadDeterministicStreak(streak, mark, "23240000:4:0", body)
+            mark = "23240000:4:0"
+        }
+        assertTrue(downloadDeterministicRetryExhausted(streak))
+        // Progress advance resets the streak: scattered failures never cap.
+        assertEquals(1, downloadDeterministicStreak(streak, mark, "30000000:5:0", body))
+        // Transient network failure pauses, does not reset or grow.
+        assertEquals(streak, downloadDeterministicStreak(
+            streak, mark, "23240000:4:0", java.net.SocketTimeoutException()))
+    }
+
     @Test fun queueWaitUntilExplainsQueuedAndWaitingDeadlinesOnly() {
         assertEquals(60_000L, downloadQueueWaitUntil("QUEUED", 60_000L, 0L, 10_000L))
         assertEquals(90_000L, downloadQueueWaitUntil("WAITING", 60_000L, 90_000L, 10_000L))

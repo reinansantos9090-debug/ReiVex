@@ -92,6 +92,14 @@ internal object DownloadFailureMessage {
             " Toque em Retomar ou use Atualizar link no menu."
     }
 
+    /** Terminal text for the deterministic streak cap, cause first. */
+    fun deterministicExhausted(error: Exception, received: Long): String =
+        safeCauseDetail(error) +
+            " As tentativas automáticas pararam para não repetir o mesmo erro." +
+            if (received > 0) " As partes já baixadas foram preservadas: toque em Retomar " +
+                "para continuar delas, ou use Atualizar link no menu (recomeça do início)."
+            else " Toque em Retomar ou use Atualizar link no menu."
+
     fun storageExhausted(): String =
         "As tentativas automáticas foram pausadas por falta de espaço ou acesso ao armazenamento. Libere espaço ou reautorize a pasta e toque em Retomar; o arquivo parcial foi preservado."
 

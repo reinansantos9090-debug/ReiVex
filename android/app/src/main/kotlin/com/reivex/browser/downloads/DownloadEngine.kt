@@ -1155,8 +1155,16 @@ class DownloadEngine internal constructor(private val context: Context, private 
         ) else null
         val retryLimit = preferredProfileRetries(preferences)
         val noProgressExhausted = downloadNoProgressRetryExhausted(attempts, item.bytes, error)
+        val progressMark = "${item.bytes}:${item.json.optInt("hlsIndex")}:" +
+            "${item.json.optInt("metalinkMirrorIndex")}"
+        val deterministicStreak = downloadDeterministicStreak(
+            item.json.optInt("deterministicStreak"),
+            item.json.optString("deterministicStreakMark").ifBlank { null },
+            progressMark, error)
+        val deterministicExhausted = !storageFailure &&
+            downloadDeterministicRetryExhausted(deterministicStreak)
         val exhausted = downloadRetryLimitReached(attempts,retryable,storageFailure,retryLimit) ||
-            noProgressExhausted
+            noProgressExhausted || deterministicExhausted
         val meta = runCatching { store.secret(item).optJSONArray("metalinkSources") }.getOrNull()
         val beforeBody = phase == DownloadFailureMessage.Phase.CONNECTION
         if (meta != null && item.state == "DOWNLOADING" &&
@@ -1235,6 +1243,8 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if (state !in setOf("DOWNLOADING","VERIFYING","SAVING")) return@commitTransferFailure
             adaptedCap?.let { cap -> it.put(DOWNLOAD_ADAPTIVE_CONNECTION_CAP, cap) }
             it.put("state",if(permanent) "ERROR" else "WAITING").put("attempts",attempts).put("speed",0)
+                .put("deterministicStreak",deterministicStreak)
+                .put("deterministicStreakMark",progressMark)
                 .put("nextAttempt",nextAttempt).put(DOWNLOAD_SERVER_RETRY_UNTIL,serverDeadline)
                 .put("lastHttpStatus",confirmedStatus)
                 .put("lastFailureKind",downloadFailureKind(error))
@@ -1250,7 +1260,9 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         else "Limite de tentativas pela rota de proxy atingido. Confira o proxy e toque em Retomar."
                     is SecurityException -> if(storageFailure) DownloadFailureMessage.pending(error,phase,attempts,item.bytes)
                         else "Permissão de destino indisponível. Escolha novamente a pasta."
-                    else -> if (noProgressExhausted) DownloadFailureMessage.noProgressExhausted(error)
+                    else -> if (deterministicExhausted && item.bytes > 0)
+                        DownloadFailureMessage.deterministicExhausted(error, item.bytes)
+                    else if (noProgressExhausted) DownloadFailureMessage.noProgressExhausted(error)
                     else if (exhausted) "Limite de tentativas automáticas atingido. Toque em Retomar para tentar novamente."
                     else if(permanent) "Não foi possível concluir. Confira o link, a conexão e tente retomar."
                     else DownloadFailureMessage.pending(error,phase,attempts,item.bytes)

@@ -157,6 +157,10 @@ internal fun hlsSegmentFailureMessage(
         HlsSegmentBodyKind.PLAYLIST -> "$where retornou outra playlist em vez de vídeo"
         HlsSegmentBodyKind.FMP4_NO_INIT ->
             "$where em MP4 fragmentado sem a inicialização (EXT-X-MAP ausente)"
+        HlsSegmentBodyKind.IMAGE_WRAPPED ->
+            "$where disfarçado de imagem com conteúdo transformado ($crypto$breakNote)"
+        HlsSegmentBodyKind.ZSTD ->
+            "$where comprimido em zstd ($crypto$breakNote)"
         else -> error.message ?: "$where com conteúdo inesperado"
     }
 }
@@ -178,7 +182,10 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
         // Incremented at every EXT-X-KEY: a redeclaration with the same
         // URI may serve rotated key bytes, so the key cache is keyed by
         // epoch + URI, never by URI alone.
-        val keyEpoch:Int=0)
+        val keyEpoch:Int=0,
+        // EXTINF of this segment; part of the structural identity used
+        // to renew expired segment URIs without losing progress.
+        val durationSeconds:Double=0.0)
     data class Playlist(val segments: List<Segment>,val init: String?,val duration: Double,val initByteSpan:ByteSpan?=null) {
         /** Staged parts: one per segment plus one per init (re)introduction. */
         val partCount:Int get() {
@@ -267,6 +274,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
             var firstInit:String?=null; var firstInitSpan:ByteSpan?=null
             var discontinuity=false; var gap=false; var ended=false
             var pendingRange:String?=null
+            var pendingDuration=0.0
             var previousSpan:ByteSpan?=null;var previousUri:String?=null
             val segments=mutableListOf<Segment>(); var duration=0.0
             clean.lineSequence().map {it.trim()}.filter {it.isNotBlank()}.forEach { line ->
@@ -280,7 +288,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 val tag=line.uppercase(java.util.Locale.ROOT).replace(" :",":")
                 when {
                     tag=="#EXT-X-ENDLIST" -> ended=true
-                    tag.startsWith("#EXTINF:") -> {val seconds=line.substringAfter(':').substringBefore(',').toDoubleOrNull();require(seconds!=null && seconds.isFinite() && seconds>=0) {"Duração de segmento HLS inválida"};duration+=seconds}
+                    tag.startsWith("#EXTINF:") -> {val seconds=line.substringAfter(':').substringBefore(',').toDoubleOrNull();require(seconds!=null && seconds.isFinite() && seconds>=0) {"Duração de segmento HLS inválida"};duration+=seconds;pendingDuration=seconds}
                     tag.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> {
                         // RFC 8216: only before the first segment. A
                         // stitcher repeating the ad playlist header after
@@ -332,9 +340,9 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         val span=pendingRange?.let {
                             parseByteSpan(it,previousSpan,previousUri==resolved)
                         }
-                        segments+=Segment(resolved,key,iv,seq++,span,discontinuity,init,initSpan,keyEpoch)
+                        segments+=Segment(resolved,key,iv,seq++,span,discontinuity,init,initSpan,keyEpoch,pendingDuration)
                         discontinuity=false
-                        pendingRange=null
+                        pendingRange=null;pendingDuration=0.0
                         previousSpan=span;previousUri=resolved
                     }
                 }
@@ -389,7 +397,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 allowMediaHttpDowngrade=!sensitiveResource,
                 redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                 useOkHttp=useOkHttp,browserProfileBound=browserProfileBound,transferProxy=transferProxy,
-                cookieJar=if(attempt<2) jobCookieJar else null,allowCdnHeaders=attempt<2)
+                cookieJar=jobCookieJar,allowCdnHeaders=attempt<2)
             try {
                 val status = c.responseCode
                 throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -401,7 +409,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         "Servidor não retornou a faixa HLS correta"
                     }
                 }
-                BoundedAdaptiveWireBody(c.inputStream, span?.length).use { input ->
+                BoundedAdaptiveWireBody(hlsDecodeContentEncoding(c.inputStream, c.getHeaderField("Content-Encoding")), span?.length).use { input ->
                     val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(64*1024)
                     while(true) { currentCoroutineContext().ensureActive(); if(!pendingPoller.isDownloading()) throw Paused()
                         val n=input.read(buffer,0,limiter.readSize(buffer.size)); if(n<0)break; limiter.consume(n); require(out.size().toLong()+n<=max) {"Parte da playlist excede o limite seguro"}; out.write(buffer,0,n) }
@@ -412,19 +420,34 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 }
             } finally {c.disconnect()}
         }
-        try {
-            var text=decodePlaylistText(fetch(url,2*1024*1024,onEffectiveUrl={ manifest=it }))
-            // A forced variant only exists in the first master. If that URL
-            // now serves a media playlist alone, its separate audio is gone:
-            // fail instead of publishing a silent file as success.
-            require(preferredVariantUrl.isNullOrBlank() || text.contains("#EXT-X-STREAM-INF:")) {
+        // Resolve master -> variant -> media playlist. Reused for the
+        // first fetch and for mid-download renewal when segment URIs
+        // expire: a fresh playlist with the same structure brings fresh
+        // signed URIs for the remaining segments.
+        var renewalsSoFar = 0
+        // Other qualities from the same master, best first. The old
+        // stable app completed this episode at a lower variant while the
+        // top variant dies mid-playlist, so a compatible lower variant
+        // is a real recovery path, not a silent quality change: it only
+        // engages after the chosen variant's segment failed every shape
+        // and a fresh playlist of it brought no new URI.
+        var alternativeVariants: List<String> = emptyList()
+        suspend fun resolveMediaPlaylist(
+            forced: String?,
+        ): Pair<Playlist?, String>? {
+            var text = decodePlaylistText(fetch(url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }))
+            require(forced.isNullOrBlank() || text.contains("#EXT-X-STREAM-INF:")) {
                 "O link HLS não traz mais o áudio separado. Capture o vídeo novamente."
             }
-            var forcedVariant = preferredVariantUrl
-            var depth=0
-            while(text.contains("#EXT-X-STREAM-INF:")) {
-                require(depth++<4) {"Playlists aninhadas demais"}
+            var forcedVariant = forced
+            var depth = 0
+            while (text.contains("#EXT-X-STREAM-INF:")) {
+                require(depth++ < 4) { "Playlists aninhadas demais" }
                 val chosen = HlsAssemblyPlan.chooseVariant(text, manifest, forcedVariant)
+                if (renewalsSoFar == 0) alternativeVariants =
+                    HlsAssemblyPlan.variants(text, manifest)
+                        .filter { it.audioGroup == null && it.url != chosen.url }
+                        .sortedByDescending { it.bandwidth }.map { it.url }
                 forcedVariant = null
                 val tracks = HlsAssemblyPlan.externalTracks(text, manifest, chosen)
                 require(chosen.audioGroup == null ||
@@ -433,20 +456,61 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                     "A faixa de áudio separada não foi encontrada neste link HLS."
                 }
                 if (tracks.isNotEmpty()) {
-                    return receiveSplit(id, url, manifest, chosen, tracks, HlsAssemblyPlan.hasInBandAudio(text, chosen),
-                        headers, target, limiter, cookieProvider, browserProfileBound, useOkHttp, outputFormat, mobileGuard, transferProxy)
+                    // Separate renditions: only the first resolution may
+                    // take the split path; a renewal that suddenly gains
+                    // separate tracks is not the same download.
+                    return if (forced == preferredVariantUrl && renewalsSoFar == 0)
+                        null to chosen.url else null
                 }
                 text = decodePlaylistText(fetch(chosen.url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }))
             }
-            val playlist=parse(text,manifest)
+            return parse(text, manifest) to manifest
+        }
+        try {
+            val first = resolveMediaPlaylist(preferredVariantUrl)
+            if (first == null || first.first == null) {
+                // Split path needs the master context again; re-resolve
+                // the variant/tracks exactly as before.
+                var text = decodePlaylistText(fetch(url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }))
+                var forcedVariant = preferredVariantUrl
+                var depth = 0
+                while (text.contains("#EXT-X-STREAM-INF:")) {
+                    require(depth++ < 4) { "Playlists aninhadas demais" }
+                    val chosen = HlsAssemblyPlan.chooseVariant(text, manifest, forcedVariant)
+                    forcedVariant = null
+                    val tracks = HlsAssemblyPlan.externalTracks(text, manifest, chosen)
+                    if (tracks.isNotEmpty()) {
+                        return receiveSplit(id, url, manifest, chosen, tracks, HlsAssemblyPlan.hasInBandAudio(text, chosen),
+                            headers, target, limiter, cookieProvider, browserProfileBound, useOkHttp, outputFormat, mobileGuard, transferProxy)
+                    }
+                    text = decodePlaylistText(fetch(chosen.url, 2 * 1024 * 1024, onEffectiveUrl = { manifest = it }))
+                }
+                error("Playlist HLS inválida")
+            }
+            var playlist = first.first!!
             val payloadSize = mobileGuard?.let { knownAdaptivePayloadBytes(playlist.declaredPayloadParts()) }
             mobileGuard?.check(payloadSize, immediately = true)
 
-            val fingerprint=DownloadStore.digest(text.toByteArray())
-            var item=store.get(id) ?: return false
-            if(item.bytes>target.size() || item.json.optString("hlsFingerprint")!=fingerprint) {
-                target.open().use {it.setLength(0);it.sync()}
-                item=store.mutate(id) { it.put("bytes",0).put("hlsIndex",0).put("generation",it.optLong("generation")+1).put("hlsFingerprint",fingerprint).put("hlsEstimatedTotal",0) }
+            // Structural fingerprint: token rotation in segment URIs no
+            // longer wipes committed progress. Migration from the old
+            // whole-text fingerprint adopts the new one without resetting
+            // when count/duration/index still describe this playlist.
+            val fingerprint = hlsStructuralFingerprint(playlist)
+            var item = store.get(id) ?: return false
+            val storedFingerprint = item.json.optString("hlsFingerprint")
+            val adoptLegacy = storedFingerprint.isNotEmpty() &&
+                storedFingerprint != fingerprint &&
+                item.json.optInt("hlsCount") == playlist.segments.size &&
+                kotlin.math.abs(item.json.optLong("hlsDurationUs") -
+                    (playlist.duration * 1_000_000.0).toLong()) <= 2_000_000L &&
+                item.json.optInt("hlsIndex") in 0..playlist.segments.size &&
+                item.bytes <= target.size()
+            if (item.bytes > target.size() ||
+                (storedFingerprint != fingerprint && !adoptLegacy)) {
+                target.open().use { it.setLength(0); it.sync() }
+                item = store.mutate(id) { it.put("bytes", 0).put("hlsIndex", 0).put("generation", it.optLong("generation") + 1).put("hlsFingerprint", fingerprint).put("hlsEstimatedTotal", 0) }
+            } else if (storedFingerprint != fingerprint) {
+                item = store.mutate(id) { it.put("hlsFingerprint", fingerprint) }
             }
             var extension=if(playlist.init==null) "ts" else "mp4"
             var tsIntegrity=if(extension=="ts") DownloadTsSegmentIntegrity() else null
@@ -490,6 +554,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                 if(index in 1..playlist.segments.size) playlist.segments[index-1].let {it.init to it.initByteSpan}
                 else if(count>0L) playlist.segments.firstOrNull()?.let {it.init to it.initByteSpan}
                 else null
+            var renewedAtIndex = -1
             target.open().use { out ->
                 out.setLength(count); out.seek(count)
                 while(index<playlist.segments.size) {
@@ -518,6 +583,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                         segment.key!=null, segment.iv!=null, segment.sequence, index,
                         hasPreviousKey=previousSegment?.key!=null)
                     var attemptIndex=0
+                    var renewedSegment=false
                     while(true) {
                     val plan=attempts[attemptIndex]
                     val attempt=plan.headerAttempt
@@ -559,7 +625,7 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                             allowMediaHttpDowngrade=true, // segment: cleartext allowed, see policy
                             redirectCookieProvider=effectiveDownloadCookieProvider(cookieProvider,browserProfileBound),
                             browserProfileBound=browserProfileBound,useOkHttp=useOkHttp,transferProxy=transferProxy,
-                            cookieJar=if(attempt<2) jobCookieJar else null,allowCdnHeaders=attempt<2)
+                            cookieJar=jobCookieJar,allowCdnHeaders=attempt<2)
                         try {
                             val status = c.responseCode
                             throwIfRetryableDownloadHttpStatus(status) { c.getHeaderField("Retry-After") }
@@ -571,8 +637,13 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 }
                             }
                             val counting = BoundedAdaptiveWireBody(c.inputStream, span?.length)
-                            val rawInput = if(cipher==null) counting
-                                else javax.crypto.CipherInputStream(counting,cipher)
+                            // Content-Encoding is the outer layer: decode
+                            // before AES, or compressed ciphertext dies as
+                            // unknown binary.
+                            val decoded = hlsDecodeContentEncoding(counting,
+                                c.getHeaderField("Content-Encoding"))
+                            val rawInput = if(cipher==null) decoded
+                                else javax.crypto.CipherInputStream(decoded,cipher)
                             // Judge the body by its first bytes, not only by
                             // the playlist: fMP4 without EXT-X-MAP, a gzip
                             // body despite identity encoding, junk before
@@ -630,7 +701,8 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 }
                             }
                             received = counting.received
-                            checkHlsResponseBody(received, c.contentLengthLong, span?.length)
+                            checkHlsResponseBody(received, c.contentLengthLong,
+                                if (c.getHeaderField("Content-Encoding").isNullOrBlank()) span?.length else null)
                             tsIntegrity?.finishSegment(allowPartialPacket = span!=null)
                             count=out.filePointer
                             writtenInit=segment.init to segment.initByteSpan
@@ -651,6 +723,60 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                             // before any byte of this segment is accepted.
                             if(index==0) tsIntegrity?.reset()
                             continue
+                        }
+                        // Playlist renewal: signed segment URIs expire
+                        // mid-download (preview segments clear, then the
+                        // token dies and the CDN answers unknown binary
+                        // or 401/403/404/410). Re-fetch the playlist and,
+                        // only if it is structurally the same timeline,
+                        // continue from this index with fresh URIs. The
+                        // committed segments are never touched.
+                        val renewalWorthTrying = renewalsSoFar < 3 &&
+                            renewedAtIndex != index && error !is Paused &&
+                            store.get(id)?.state == "DOWNLOADING" &&
+                            (error is HlsSegmentBodyFailure ||
+                                (error is DownloadPermanentHttpFailure &&
+                                    error.status in setOf(401, 403, 404, 410)))
+                        if (renewalWorthTrying) {
+                            val fresh = runCatching {
+                                resolveMediaPlaylist(preferredVariantUrl)?.first
+                            }.getOrNull()
+                            var renewed = fresh
+                            if ((renewed == null || !hlsRenewalCompatible(playlist, renewed) ||
+                                    (renewed.segments[index].url == segment.url &&
+                                        renewed.segments[index].key == segment.key)) &&
+                                alternativeVariants.isNotEmpty()) {
+                                // Same-variant renewal brought nothing new:
+                                // try the next quality of the same master.
+                                for (variantUrl in alternativeVariants) {
+                                    val candidate = runCatching {
+                                        parse(decodePlaylistText(fetch(variantUrl, 2 * 1024 * 1024,
+                                            onEffectiveUrl = { manifest = it })), manifest)
+                                    }.getOrNull()
+                                    if (candidate != null &&
+                                        hlsRenewalCompatible(playlist, candidate)) {
+                                        renewed = candidate
+                                        alternativeVariants =
+                                            alternativeVariants - variantUrl
+                                        tsIntegrity?.discontinuity()
+                                        break
+                                    }
+                                }
+                            }
+                            if (renewed != null && hlsRenewalCompatible(playlist, renewed) &&
+                                (renewed.segments[index].url != segment.url ||
+                                    renewed.segments[index].key != segment.key)) {
+                                val fresh = renewed
+                                playlist = fresh
+                                keys.clear()
+                                writtenInit = if (index > 0)
+                                    playlist.segments[index - 1].let { it.init to it.initByteSpan }
+                                else writtenInit
+                                renewalsSoFar++
+                                renewedAtIndex = index
+                                renewedSegment = true
+                                break
+                            }
                         }
                         // A job created before package headers existed has
                         // no page Referer saved and cannot invent one: name
@@ -676,10 +802,12 @@ class DownloadHls(private val context: Context,private val store: DownloadStore)
                                 playlist.segments.size, segment.key!=null,
                                 segment.iv!=null, segment.discontinuityBefore,
                                 keyRedeclared=previousSegment!=null &&
-                                    segment.keyEpoch!=previousSegment.keyEpoch))
+                                    segment.keyEpoch!=previousSegment.keyEpoch) +
+                                (error.detail?.let { " ($it)" } ?: ""), error)
                         throw error
                     }
                     }
+                    if (renewedSegment) continue
                     val speed=received*1000L/(android.os.SystemClock.elapsedRealtime()-start).coerceAtLeast(1)
                     persistProgress(out,speed,force=false)
                 }

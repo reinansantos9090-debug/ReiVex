@@ -14,7 +14,7 @@ import java.io.IOException
  * token or body text leaves this classification.
  */
 internal enum class HlsSegmentBodyKind {
-    EMPTY, TS, TS_DISPLACED, TS_192, FMP4, FMP4_NO_INIT, GZIP, HTML, JSON, PLAYLIST, TEXT, UNKNOWN
+    EMPTY, TS, TS_DISPLACED, TS_192, FMP4, FMP4_NO_INIT, GZIP, HTML, JSON, PLAYLIST, TEXT, UNKNOWN, IMAGE_WRAPPED, ZSTD
 }
 
 internal data class HlsSegmentBody(val kind: HlsSegmentBodyKind, val syncOffset: Int = 0)
@@ -61,6 +61,18 @@ internal fun classifyHlsSegmentBody(prefix: ByteArray): HlsSegmentBody {
             return HlsSegmentBody(HlsSegmentBodyKind.FMP4_NO_INIT)
     }
 
+    // Zstd frame (magic or skippable): a Content-Encoding the server was
+    // told not to use; named so the card identifies it exactly.
+    if (prefix.size >= 4 && u(0) == 0x28 && u(1) == 0xb5 && u(2) == 0x2f && u(3) == 0xfd)
+        return HlsSegmentBody(HlsSegmentBodyKind.ZSTD)
+    if (prefix.size >= 4 && u(0) in 0x50..0x5f && u(1) == 0x2a && u(2) == 0x4d && u(3) == 0x18)
+        return HlsSegmentBody(HlsSegmentBodyKind.ZSTD)
+    // Image magic with a non-TS payload: the documented anime-CDN shape
+    // (fake PNG/WebP header + transformed TS). Clear TS after the header
+    // was already accepted above as TS_DISPLACED.
+    if (hlsImageHeaderLength(prefix) != null)
+        return HlsSegmentBody(HlsSegmentBodyKind.IMAGE_WRAPPED)
+
     // Text bodies: block/error pages and API errors served with HTTP 200.
     val text = String(prefix, Charsets.UTF_8)
         .trimStart('\uFEFF', ' ', '\t', '\r', '\n')
@@ -84,7 +96,12 @@ internal fun classifyHlsSegmentBody(prefix: ByteArray): HlsSegmentBody {
 }
 
 /** Specific, safe card cause for a segment body that is not usable media. */
-internal class HlsSegmentBodyFailure(val kind: HlsSegmentBodyKind) : IOException(
+internal class HlsSegmentBodyFailure(
+    val kind: HlsSegmentBodyKind,
+    // Safe format fingerprint only (magic bytes / encoding token); never
+    // host, URL, token or body text.
+    val detail: String? = null,
+) : IOException(
     when (kind) {
         HlsSegmentBodyKind.HTML ->
             "Segmento HLS retornou página HTML em vez de vídeo (provável bloqueio do servidor)"
@@ -100,6 +117,10 @@ internal class HlsSegmentBodyFailure(val kind: HlsSegmentBodyKind) : IOException
             "Segmento HLS em formato M2TS (pacotes de 192 bytes), ainda não suportado"
         HlsSegmentBodyKind.TS_DISPLACED ->
             "Segmento HLS com sincronização deslocada (IV de criptografia incorreto)"
+        HlsSegmentBodyKind.IMAGE_WRAPPED ->
+            "Segmento HLS disfarçado de imagem com conteúdo transformado"
+        HlsSegmentBodyKind.ZSTD ->
+            "Segmento HLS comprimido em zstd sem decodificação disponível"
         HlsSegmentBodyKind.UNKNOWN ->
             "Segmento HLS com conteúdo não reconhecido (não é MPEG-TS nem MP4)"
         else -> "Segmento HLS com conteúdo inesperado"
@@ -138,9 +159,8 @@ internal fun sniffHlsSegmentStream(
             if (single < 0) break
             prefix[filled++] = single.toByte()
         } else filled += n
-        // Enough to classify: sync repetition needs 3 packets, text and
-        // box signatures need far less. Stop early on a short segment.
-        if (filled >= 8192) break
+        // Fill the whole window: the XOR-reversal gate judges ~87 packets,
+        // and a short segment simply ends the loop at EOF.
     }
     val head = prefix.copyOf(filled)
     val body = classifyHlsSegmentBody(head)
@@ -180,10 +200,242 @@ internal fun sniffHlsSegmentStream(
             joined()
         }
         HlsSegmentBodyKind.TS_192 -> throw HlsSegmentBodyFailure(body.kind)
-        HlsSegmentBodyKind.UNKNOWN -> {
-            if (expectTs) throw HlsSegmentBodyFailure(body.kind)
-            joined()
+        HlsSegmentBodyKind.UNKNOWN, HlsSegmentBodyKind.IMAGE_WRAPPED -> {
+            if (!expectTs) joined()
+            else recoverTransformedTs(head, input, body.kind)
+                ?: throw HlsSegmentBodyFailure(body.kind, hlsMagicDetail(head))
         }
+        HlsSegmentBodyKind.ZSTD -> throw HlsSegmentBodyFailure(body.kind)
         HlsSegmentBodyKind.TS, HlsSegmentBodyKind.EMPTY -> joined()
     }
+}
+
+/** Length of a fake image header (PNG/WebP/JPEG/GIF), or null. */
+internal fun hlsImageHeaderLength(prefix: ByteArray): Int? {
+    fun u(i: Int) = prefix.getOrNull(i)?.toInt()?.and(0xff) ?: -1
+    return when {
+        prefix.size >= 8 && u(0) == 0x89 && u(1) == 0x50 && u(2) == 0x4e && u(3) == 0x47 -> 8
+        prefix.size >= 12 && u(0) == 0x52 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x46 &&
+            u(8) == 0x57 && u(9) == 0x45 && u(10) == 0x42 && u(11) == 0x50 -> 12
+        prefix.size >= 3 && u(0) == 0xff && u(1) == 0xd8 && u(2) == 0xff -> 3
+        prefix.size >= 6 && u(0) == 0x47 && u(1) == 0x49 && u(2) == 0x46 && u(3) == 0x38 -> 6
+        else -> null
+    }
+}
+
+/** First four bytes as hex: a format fingerprint, safe for the card. */
+internal fun hlsMagicDetail(prefix: ByteArray): String? =
+    if (prefix.size < 4) null
+    else "início " + prefix.take(4).joinToString("") { "%02x".format(it.toInt() and 0xff) }
+
+/**
+ * Strict TS gate over a candidate window: at least 8 whole packets, every
+ * header well-formed, continuity counters advancing on repeated PIDs.
+ * Random/AES binary passes with negligible probability, so a transform
+ * that passes this is real media, not an overfit.
+ */
+internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
+    val packets = (bytes.size - offset) / 188
+    if (packets < 8) return false
+    val lastCc = HashMap<Int, Int>()
+    val pids = HashSet<Int>()
+    var transitions = 0
+    var goodTransitions = 0
+    for (packet in 0 until packets) {
+        val at = offset + packet * 188
+        fun u(i: Int) = bytes[at + i].toInt() and 0xff
+        if (u(0) != 0x47) return false
+        val pid = ((u(1) and 0x1f) shl 8) or u(2)
+        val control = (u(3) shr 4) and 0x3
+        if ((u(3) shr 6) != 0 || control == 0) return false
+        if (control >= 2) {
+            val adaptation = u(4)
+            if (adaptation > if (control == 3) 182 else 183) return false
+        }
+        pids += pid
+        if (pids.size > 32) return false
+        if (control == 1 || control == 3) {
+            val cc = u(3) and 0x0f
+            val previous = lastCc.put(pid, cc)
+            if (previous != null) {
+                transitions++
+                if (cc == (previous + 1) % 16 || cc == previous) goodTransitions++
+            }
+        }
+    }
+    return transitions == 0 || goodTransitions * 10 >= transitions * 9
+}
+
+private fun hlsXorScore(head: ByteArray, offset: Int, key: ByteArray): Int {
+    val packets = (head.size - offset) / 188
+    var score = 0
+    for (packet in 0 until packets) {
+        val at = offset + packet * 188
+        fun u(i: Int): Int {
+            val pos = at + i - offset
+            return (head[at + i].toInt() xor key[pos % key.size].toInt()) and 0xff
+        }
+        if (u(0) == 0x47) score += 20 else score -= 20
+        val control = (u(3) shr 4) and 0x3
+        if ((u(3) shr 6) == 0) score += 3
+        if (control in 1..3) score += 3
+        if (control >= 2) {
+            val adaptation = u(4)
+            if (adaptation <= if (control == 3) 182 else 183) score += 2
+            // Adaptation stuffing is 0xFF: a strong known-plaintext crib.
+            if (adaptation > 1 && at + 6 < head.size && u(6) == 0xff) score += 2
+        }
+        // PES start code on payload-unit-start packets.
+        if ((u(1) and 0x40) != 0 && control == 1 && at + 6 < head.size &&
+            u(4) == 0 && u(5) == 0 && u(6) == 1) score += 4
+    }
+    return score
+}
+
+/**
+ * Recover a repeating-XOR mask (the documented anime-CDN obfuscation:
+ * fake image header + XOR, preview segments clear) from the known TS
+ * sync byte every 188 bytes plus header scoring. Generic per segment:
+ * no site mask is hardcoded, so mask rotation is survived. Returns the
+ * payload offset and mask only if the strict gate passes.
+ */
+internal fun hlsSolveXorMask(head: ByteArray): Pair<Int, ByteArray>? {
+    val structured = sortedSetOf(0, 67, 70)
+    hlsImageHeaderLength(head)?.let { structured += it }
+    val lengths = intArrayOf(1, 2, 3, 4, 6, 8, 12, 16, 24, 32)
+    for (length in lengths) {
+        val offsets = if (length == 1) (0..4096).toList() else structured.toList()
+        for (offset in offsets) {
+            if (head.size - offset < 8 * 188) continue
+            val key = ByteArray(length)
+            val known = BooleanArray(length)
+            var packet = 0
+            while (offset + packet * 188 < head.size) {
+                val residue = (packet * 188) % length
+                if (!known[residue]) {
+                    key[residue] = (head[offset + packet * 188].toInt() xor 0x47).toByte()
+                    known[residue] = true
+                }
+                packet++
+            }
+            if (length > 1) {
+                // Coordinate ascent on header score for the residues the
+                // sync cribs did not fix.
+                repeat(3) {
+                    for (residue in 0 until length) {
+                        var best = key[residue]
+                        var bestScore = hlsXorScore(head, offset, key)
+                        for (candidate in 0..255) {
+                            if (candidate == (best.toInt() and 0xff)) continue
+                            key[residue] = candidate.toByte()
+                            val score = hlsXorScore(head, offset, key)
+                            if (score > bestScore) {
+                                bestScore = score
+                                best = candidate.toByte()
+                            }
+                        }
+                        key[residue] = best
+                    }
+                }
+            }
+            val plain = ByteArray(head.size - offset) { i ->
+                (head[offset + i].toInt() xor key[i % length].toInt()).toByte()
+            }
+            if (hlsTsWindowValid(plain)) return offset to key
+        }
+    }
+    return null
+}
+
+private class HlsXorInputStream(
+    private val input: java.io.InputStream,
+    private val key: ByteArray,
+    private var position: Long,
+) : java.io.InputStream() {
+    override fun read(): Int {
+        val value = input.read()
+        if (value < 0) return -1
+        val out = value xor (key[(position % key.size).toInt()].toInt() and 0xff)
+        position++
+        return out
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val count = input.read(buffer, offset, length)
+        if (count <= 0) return count
+        for (i in 0 until count) {
+            buffer[offset + i] = (buffer[offset + i].toInt() xor
+                key[((position + i) % key.size).toInt()].toInt()).toByte()
+        }
+        position += count
+        return count
+    }
+
+    override fun close() = input.close()
+}
+
+/**
+ * Last-resort recovery for an unknown binary segment where TS was
+ * expected: repeating-XOR reversal, then trial deflate/brotli decode
+ * (a server ignoring `Accept-Encoding: identity`). Every candidate is
+ * accepted only through the strict TS gate / re-classification, before
+ * any byte is committed by the caller.
+ */
+private fun recoverTransformedTs(
+    head: ByteArray,
+    input: java.io.InputStream,
+    kind: HlsSegmentBodyKind,
+): java.io.InputStream? {
+    hlsSolveXorMask(head)?.let { (offset, key) ->
+        val plain = ByteArray(head.size - offset) { i ->
+            (head[offset + i].toInt() xor key[i % key.size].toInt()).toByte()
+        }
+        return java.io.SequenceInputStream(
+            java.io.ByteArrayInputStream(plain),
+            HlsXorInputStream(input, key, plain.size.toLong()),
+        )
+    }
+    // Trial decode: zlib by its header check, otherwise brotli (which
+    // has no magic). A failed trial throws the original failure, so
+    // consuming the stream is safe.
+    val joined = java.io.SequenceInputStream(java.io.ByteArrayInputStream(head), input)
+    val zlib = head.size >= 2 && (head[0].toInt() and 0x0f) == 8 &&
+        (((head[0].toInt() and 0xff) shl 8) or (head[1].toInt() and 0xff)) % 31 == 0
+    val decoded = if (zlib) java.util.zip.InflaterInputStream(joined)
+        else org.brotli.dec.BrotliInputStream(joined)
+    return try {
+        sniffHlsSegmentStream(decoded, expectTs = true)
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * Decode a declared Content-Encoding (outermost layer, before any AES
+ * decrypt). The request asks for identity, but some CDNs compress anyway;
+ * gzip was already handled by magic bytes, deflate/brotli were not.
+ * Zstd has no decoder in the app and is named instead of guessed.
+ */
+internal fun hlsDecodeContentEncoding(
+    input: java.io.InputStream,
+    header: String?,
+): java.io.InputStream {
+    if (header.isNullOrBlank()) return input
+    var stream = input
+    // Codings are listed in application order; decode in reverse.
+    for (token in header.split(',').map { it.trim().lowercase(java.util.Locale.ROOT) }.reversed()) {
+        stream = when (token) {
+            "", "identity" -> stream
+            "gzip", "x-gzip" -> try {
+                java.util.zip.GZIPInputStream(stream)
+            } catch (error: IOException) {
+                throw IOException("Segmento HLS comprimido inválido", error)
+            }
+            "deflate" -> java.util.zip.InflaterInputStream(stream)
+            "br" -> org.brotli.dec.BrotliInputStream(stream)
+            "zstd" -> throw HlsSegmentBodyFailure(HlsSegmentBodyKind.ZSTD)
+            else -> throw IOException("Codificação de conteúdo HLS não suportada: $token")
+        }
+    }
+    return stream
 }

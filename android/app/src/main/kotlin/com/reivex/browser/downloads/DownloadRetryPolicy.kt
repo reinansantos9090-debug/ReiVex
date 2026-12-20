@@ -43,12 +43,7 @@ else configuredNetworkLimit > 0 && attempts > configuredNetworkLimit
  */
 internal const val DOWNLOAD_NO_PROGRESS_RETRY_LIMIT = 12
 
-internal fun downloadNoProgressRetryExhausted(
-    attempts: Int,
-    receivedBytes: Long,
-    error: Exception,
-): Boolean {
-    if (receivedBytes > 0L || attempts <= DOWNLOAD_NO_PROGRESS_RETRY_LIMIT) return false
+internal fun downloadDeterministicFailure(error: Exception): Boolean {
     var current: Throwable? = error
     var remaining = 12
     while (current != null && remaining-- > 0) {
@@ -63,6 +58,37 @@ internal fun downloadNoProgressRetryExhausted(
     }
     return error is IOException
 }
+
+internal fun downloadNoProgressRetryExhausted(
+    attempts: Int,
+    receivedBytes: Long,
+    error: Exception,
+): Boolean = receivedBytes <= 0L && attempts > DOWNLOAD_NO_PROGRESS_RETRY_LIMIT &&
+    downloadDeterministicFailure(error)
+
+/**
+ * Deterministic failures at the same progress mark must not retry
+ * forever just because some bytes already landed (the segment-5 case:
+ * 4 good HLS parts, then the same unknown binary every cycle). Any
+ * progress advance resets the streak, so a long download with scattered
+ * failures is never capped; transient network failures pause the streak
+ * without resetting it. Manual resume clears it in the store.
+ */
+internal const val DOWNLOAD_DETERMINISTIC_RETRY_LIMIT = 12
+
+internal fun downloadDeterministicStreak(
+    previousStreak: Int,
+    previousMark: String?,
+    mark: String,
+    error: Exception,
+): Int = when {
+    !downloadDeterministicFailure(error) -> previousStreak
+    previousMark != mark -> 1
+    else -> previousStreak + 1
+}
+
+internal fun downloadDeterministicRetryExhausted(streak: Int): Boolean =
+    streak > DOWNLOAD_DETERMINISTIC_RETRY_LIMIT
 
 /**
  * Future deadline that explains why a QUEUED/WAITING job has not started

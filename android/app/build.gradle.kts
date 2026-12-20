@@ -152,6 +152,9 @@ dependencies {
     // Maintained SSH client for explicitly pinned, read-only SFTP.
     implementation("com.github.mwiede:jsch:2.28.9")
     implementation("org.apache.commons:commons-compress:1.28.0")
+    // Pure-Java brotli decoder: some CDNs send Content-Encoding: br for
+    // HLS segments despite Accept-Encoding: identity.
+    implementation("org.brotli:dec:0.1.2")
     implementation("com.google.zxing:core:3.5.4")
 
     testImplementation("junit:junit:4.13.2")
