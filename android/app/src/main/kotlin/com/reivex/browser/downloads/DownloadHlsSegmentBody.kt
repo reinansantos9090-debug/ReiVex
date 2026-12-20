@@ -282,7 +282,7 @@ internal fun hlsTsWindowValid(bytes: ByteArray, offset: Int = 0): Boolean {
     return transitions == 0 || goodTransitions * 10 >= transitions * 9
 }
 
-private enum class HlsMaskOp { XOR, SUB, ADD }
+internal enum class HlsMaskOp { XOR, SUB, ADD }
 
 private fun hlsMaskDecode(cipher: Int, key: Int, op: HlsMaskOp): Int = when (op) {
     HlsMaskOp.XOR -> cipher xor key
@@ -490,8 +490,8 @@ internal fun hlsParsePng(bytes: ByteArray): HlsPngLayout? {
         if (hasIdat) idat.toByteArray() else null, ancillary)
 }
 
-private fun hlsInflateBounded(data: ByteArray, cap: Int = 128 * 1024 * 1024): ByteArray? =
-    try {
+private fun hlsInflateBounded(data: ByteArray, cap: Int = 128 * 1024 * 1024): ByteArray? {
+    return try {
         val inflater = java.util.zip.Inflater()
         inflater.setInput(data)
         val out = java.io.ByteArrayOutputStream()
@@ -508,6 +508,7 @@ private fun hlsInflateBounded(data: ByteArray, cap: Int = 128 * 1024 * 1024): By
         inflater.end()
         out.toByteArray().takeIf { it.isNotEmpty() }
     } catch (_: Exception) { null }
+}
 
 /** Undo PNG scanline filters so TS hidden in pixels becomes contiguous. */
 private fun hlsUnfilterPng(layout: HlsPngLayout, inflated: ByteArray): ByteArray? {
@@ -629,9 +630,9 @@ internal fun hlsRecoverSegmentBytes(bytes: ByteArray, depth: Int = 0): ByteArray
         if (offset >= bytes.size - 8 * 188) continue
         val slice = bytes.copyOfRange(offset, bytes.size)
         val transforms: List<(ByteArray) -> ByteArray> = listOf(
-            { b -> ByteArray(b.size) { (b[it].toInt() xor 0xff).toByte() } },
-            { b -> ByteArray(b.size) { val v = b[it].toInt() and 0xff; ((v shl 4) or (v shr 4)).toByte() } },
-            { b -> ByteArray(b.size) { Integer.reverse(b[it].toInt() and 0xff).ushr(24).toByte() } },
+            { b: ByteArray -> ByteArray(b.size) { (b[it].toInt() xor 0xff).toByte() } },
+            { b: ByteArray -> ByteArray(b.size) { val v = b[it].toInt() and 0xff; ((v shl 4) or (v shr 4)).toByte() } },
+            { b: ByteArray -> ByteArray(b.size) { Integer.reverse(b[it].toInt() and 0xff).ushr(24).toByte() } },
         ) + (1..7).map { shift ->
             { b: ByteArray -> ByteArray(b.size) {
                 val v = b[it].toInt() and 0xff
