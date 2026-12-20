@@ -75,7 +75,130 @@ internal fun calculateDownloadDigests(
     }
 }
 
-/** A resumed 206 is appendable only when both its validator and entity size still match. */
+/**
+ * Identity evidence for one representation of a direct download.
+ *
+ * A strong ETag and a Last-Modified date may be sent as If-Range. A weak
+ * ETag must never be sent as If-Range (RFC 9110: it can never match there),
+ * but storing it still lets a later 206 prove it is the same representation
+ * the saved prefix came from, together with the exact total size.
+ */
+internal data class DownloadResumeIdentity(
+    val strongEtag: String? = null,
+    val weakEtag: String? = null,
+    val lastModified: String? = null,
+) {
+    /** The only values allowed in If-Range: strong ETag, else the date. */
+    val ifRangeValidator: String? get() = strongEtag ?: lastModified
+    val isEmpty: Boolean get() = strongEtag == null && weakEtag == null && lastModified == null
+}
+
+/** Last-Modified is usable only as a real HTTP-date, never arbitrary text. */
+internal fun downloadLastModifiedValidator(value: String?): String? =
+    value?.trim()?.takeIf {
+        it.length in 20..64 && it.endsWith("GMT") &&
+            it.none { char -> char.isISOControl() }
+    }
+
+/** The value that may be sent as If-Range, or null for weak/garbage input. */
+internal fun downloadIfRangeValidator(value: String?): String? {
+    val candidate = value?.trim()?.takeIf(String::isNotBlank) ?: return null
+    return candidate.takeIf { RangeFallbackCheckpoint.strong(it) }
+        ?: downloadLastModifiedValidator(candidate)
+}
+
+internal fun downloadResumeIdentity(etag: String?, lastModified: String?): DownloadResumeIdentity {
+    val tag = etag?.trim()?.takeIf(String::isNotBlank)
+    return DownloadResumeIdentity(
+        strongEtag = tag?.takeIf { RangeFallbackCheckpoint.strong(it) },
+        weakEtag = tag?.takeIf {
+            it.startsWith("W/") && RangeFallbackCheckpoint.strong(it.drop(2))
+        },
+        lastModified = downloadLastModifiedValidator(lastModified),
+    )
+}
+
+/**
+ * Rebuild the stored identity. Rows written before weak ETag/Last-Modified
+ * had their own fields keep the single legacy "validator" (strong ETag or
+ * date); explicit fields, when present, win over that legacy value.
+ */
+internal fun storedDownloadResumeIdentity(
+    validator: String?,
+    weakEtag: String?,
+    lastModified: String?,
+): DownloadResumeIdentity {
+    val legacy = downloadResumeIdentity(
+        validator?.takeIf { it.trim().startsWith("\"") || it.trim().startsWith("W/") },
+        validator?.takeUnless { it.trim().startsWith("\"") || it.trim().startsWith("W/") },
+    )
+    val explicit = downloadResumeIdentity(weakEtag, lastModified)
+    return DownloadResumeIdentity(
+        strongEtag = legacy.strongEtag,
+        weakEtag = explicit.weakEtag ?: legacy.weakEtag,
+        lastModified = explicit.lastModified ?: legacy.lastModified,
+    )
+}
+
+/**
+ * Whether a 206 may be appended to the saved prefix.
+ *
+ * The range must start exactly at the saved offset and its declared length
+ * must agree with Content-Length when present. A changed total, a changed
+ * strong ETag, or a changed Last-Modified/weak ETag with no stronger match
+ * means the server indicated a different representation: do not append.
+ * When the server never gave any validator, an exact total match on a
+ * well-formed 206 is enough to keep the prefix instead of restarting from
+ * zero on every pause; a server that once gave a strong ETag must repeat
+ * it, so a missing strong ETag still refuses the append.
+ */
+internal fun confirmedDownloadResume(
+    offset: Long,
+    status: Int,
+    stored: DownloadResumeIdentity,
+    response: DownloadResumeIdentity,
+    storedTotal: Long,
+    responseTotal: Long,
+    rangeStart: Long?,
+    rangeEnd: Long?,
+    contentLength: Long,
+): Boolean {
+    if (offset <= 0L) return true
+    if (status != 206 || rangeStart != offset) return false
+    if (rangeEnd == null || rangeEnd < offset) return false
+    if (responseTotal > 0L && rangeEnd >= responseTotal) return false
+    if (contentLength >= 0L && contentLength != rangeEnd - offset + 1L) return false
+    if (storedTotal > 0L && responseTotal > 0L && responseTotal != storedTotal) return false
+    // An unknown complete length ("bytes a-b/*") is appendable only with a
+    // stored total anchoring where EOF must land; otherwise a capped range
+    // would look like a finished file.
+    if (responseTotal <= 0L && (storedTotal <= 0L || rangeEnd >= storedTotal)) return false
+    val sizeConfirmed = storedTotal > 0L && responseTotal == storedTotal
+    if (stored.strongEtag != null) {
+        // A stored strong tag is decisive: only the same tag appends, even
+        // if a date still matches. A strong tag that only appears now does
+        // not veto a matching date/weak tag/size below.
+        return stored.strongEtag == response.strongEtag &&
+            (sizeConfirmed || storedTotal <= 0L || responseTotal <= 0L)
+    }
+    if (stored.lastModified != null && response.lastModified != null) {
+        if (stored.lastModified != response.lastModified) return false
+        if (stored.weakEtag != null && response.weakEtag != null &&
+            stored.weakEtag != response.weakEtag
+        ) return false
+        return sizeConfirmed || storedTotal <= 0L || responseTotal <= 0L
+    }
+    if (stored.weakEtag != null && response.weakEtag != null) {
+        // Weak tags only prove semantic equivalence, so the exact total
+        // must also match before bytes are appended.
+        return stored.weakEtag == response.weakEtag && sizeConfirmed
+    }
+    // No comparable validator pair and no contradiction above: keep the
+    // prefix only when the exact total size confirms the same entity.
+    return sizeConfirmed
+}
+
+/** Compatibility form for callers holding a single stored validator. */
 internal fun confirmedDownloadResume(
     offset: Long,
     status: Int,
@@ -83,11 +206,15 @@ internal fun confirmedDownloadResume(
     responseValidator: String?,
     storedTotal: Long,
     responseTotal: Long,
-): Boolean {
-    if (offset <= 0L) return true
-    if (status != 206 || storedValidator.isNullOrBlank() || responseValidator != storedValidator) return false
-    return responseTotal > 0L && (storedTotal <= 0L || responseTotal == storedTotal)
-}
+): Boolean = confirmedDownloadResume(
+    offset, status,
+    storedDownloadResumeIdentity(storedValidator, null, null),
+    storedDownloadResumeIdentity(responseValidator, null, null),
+    storedTotal, responseTotal,
+    rangeStart = offset,
+    rangeEnd = if (responseTotal > offset) responseTotal - 1L else offset,
+    contentLength = -1L,
+)
 
 /** Read the supplied stream once with a fixed-size buffer. The caller owns and closes it. */
 internal fun calculateDownloadSha256(input: InputStream, checkActive: () -> Unit = {}): String {

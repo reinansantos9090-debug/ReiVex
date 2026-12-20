@@ -16,6 +16,13 @@ internal object BrowserMediaPackagePolicy {
         val namingEvidence: NamingEvidence? = null,
         val hlsPeakBitsPerSecond: Long? = null,
         val hlsVariantMetadata: BrowserHlsVariantMetadata.Hints? = null,
+        // Rendition identity from detection. Without it the package could
+        // neither label rows by quality nor avoid preselecting every
+        // quality/source of the same video.
+        val quality: String = "",
+        val masterUrl: String = "",
+        val separateAudio: Boolean = false,
+        val playerConfirmed: Boolean = false,
     )
 
     class NamingEvidence private constructor(
@@ -81,7 +88,21 @@ internal object BrowserMediaPackagePolicy {
             "dash" -> "application/dash+xml"
             else -> candidate.namingEvidence?.mime
         }
-        return DownloadResourceIdentity.bestName(candidate.namingEvidence?.disposition, candidate.url, mime)
+        val base = DownloadResourceIdentity.bestName(candidate.namingEvidence?.disposition, candidate.url, mime)
+        // Renditions of one video must not all be suggested as the same
+        // generic name ("download", "index"-like): carry the quality.
+        val height = BrowserMediaRendition.height(candidate.quality)
+            ?.takeIf { candidate.format in setOf("hls", "dash", "video") } ?: return base
+        if (base == null) return "video-${height}p"
+        if (base.contains("${height}p", ignoreCase = true)) return base
+        val extension = base.substringAfterLast('.', "")
+        return if (extension.length in 1..5 && extension.all(Char::isLetterOrDigit) &&
+            base.length > extension.length + 1
+        ) {
+            base.dropLast(extension.length + 1) + "-${height}p." + extension
+        } else {
+            "$base-${height}p"
+        }
     }
 
     fun enqueueFileName(candidate: Candidate): String = fileName(candidate) ?: "download"
@@ -93,21 +114,34 @@ internal object BrowserMediaPackagePolicy {
         val candidatesMayBeTruncated: Boolean = false,
     )
 
+    /**
+     * [sourcePages] are the frame pages the caller vouches belong to the
+     * current document (the top page plus embedded-player iframes whose
+     * candidates are already listed in Download Inteligente). A candidate
+     * from any other page is still refused: detection in an iframe must
+     * not become a way to package stale or foreign-page links. The review
+     * itself stays bound to [currentPage] for context checks.
+     */
     fun review(
         candidates: List<Candidate>,
         currentPage: String,
         eligible: Boolean,
         candidatesMayBeTruncated: Boolean = false,
+        sourcePages: Set<String> = emptySet(),
     ): Review? {
         if (!eligible || currentPage.length !in 8..16_384) return null
         val page = runCatching { DownloadHttp.validateUrl(currentPage).toString() }.getOrNull() ?: return null
+        val allowedPages = sourcePages + page
         val seen = mutableSetOf<String>()
         val accepted = candidates.filter { item ->
-            if (item.url.length !in 8..16_384 || item.page != page || item.observedCredential || !item.targetAllowed) {
+            if (item.url.length !in 8..16_384 || item.page !in allowedPages ||
+                item.page.length !in 8..16_384 || item.observedCredential || !item.targetAllowed
+            ) {
                 return@filter false
             }
             val safe = runCatching {
                 DownloadHttp.validateUrl(item.url)
+                DownloadHttp.validateUrl(item.page)
             }.isSuccess && item.format in setOf("video", "audio", "hls", "dash", "file", "subtitle") &&
                 item.knownBytes?.let { it <= 0 } != true
             // Fragments are not sent over HTTP, but preserve the complete query:
@@ -131,6 +165,66 @@ internal object BrowserMediaPackagePolicy {
         if (selectedUrls.isEmpty()) return null
         val result = review.candidates.filter { it.url in selectedUrls }
         return result.takeIf { it.size == selectedUrls.size }
+    }
+
+    /**
+     * Initial package selection. Independent items (files, audio,
+     * subtitles, unknown quality) stay preselected as before, but the
+     * renditions of one video preselect only the best quality from the
+     * best-evidenced source: opening the package on a player page must
+     * not queue 1080p + 720p + 480p, each from two sources. Every
+     * candidate remains listed and can be marked manually.
+     */
+    fun preselectedUrls(candidates: List<Candidate>): Set<String> {
+        val preselected = linkedSetOf<String>()
+        val renditions = candidates.filter {
+            BrowserMediaRendition.isRendition(it.format, it.quality)
+        }
+        candidates.filterNot { it in renditions }.forEach { preselected += it.url }
+        if (renditions.isEmpty()) return preselected
+        // Union renditions that share a master, a duplicate-source key or
+        // a content stem, then keep one winner per connected group.
+        val parent = IntArray(renditions.size) { it }
+        fun find(index: Int): Int {
+            var root = index
+            while (parent[root] != root) root = parent[root]
+            var current = index
+            while (parent[current] != root) {
+                val next = parent[current]
+                parent[current] = root
+                current = next
+            }
+            return root
+        }
+        val firstByKey = mutableMapOf<String, Int>()
+        renditions.forEachIndexed { index, candidate ->
+            BrowserMediaRendition.contentKeys(
+                candidate.format, candidate.quality, candidate.separateAudio,
+                candidate.url, candidate.masterUrl, candidate.mime.orEmpty(),
+            ).forEach { key ->
+                val first = firstByKey.putIfAbsent(key, index)
+                if (first != null) parent[find(index)] = find(first)
+            }
+        }
+        renditions.indices.groupBy(::find).values.forEach { group ->
+            val winner = group.minWithOrNull(
+                compareByDescending<Int> { BrowserMediaRendition.height(renditions[it].quality) ?: 0 }
+                    .thenBy { renditions[it].separateAudio }
+                    .thenByDescending {
+                        BrowserMediaRendition.evidenceRank(
+                            renditions[it].playerConfirmed,
+                            renditions[it].captureEvidence?.source ==
+                                BrowserCaptureSourceEvidence.Source.PAGE_REPORTED_RESPONSE,
+                            "",
+                            renditions[it].captureEvidence?.source,
+                        )
+                    }
+                    .thenByDescending { renditions[it].knownBytes != null }
+                    .thenBy { it },
+            ) ?: return@forEach
+            preselected += renditions[winner].url
+        }
+        return preselected
     }
 
     /** A successful local reread replaces this draft, never the actual downloads queue. */

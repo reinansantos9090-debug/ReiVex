@@ -260,6 +260,61 @@ class BrowserMediaOptionTest {
         assertTrue(shelf.available(now = 700_000L).isEmpty())
     }
 
+    @Test fun twoMastersWithThreeQualitiesGroupIntoOneRowPerQuality() {
+        fun variant(host: String, master: String, quality: String) =
+            source("https://$host/$quality/index.m3u8", quality, "hls")
+                .copy(origin = "master", masterUrl = master, mimeHint = "application/vnd.apple.mpegurl")
+        val masterA = "https://cdn-a.example/master.m3u8"
+        val masterB = "https://cdn-b.example/master.m3u8"
+        val options = listOf("1080p", "720p", "480p").flatMap { quality ->
+            listOf(variant("cdn-a.example", masterA, quality), variant("cdn-b.example", masterB, quality))
+        }
+        val results = BrowserMediaResults.combine(emptyList(), options)
+        assertEquals(listOf("1080p", "720p", "480p"), results.map { it.quality })
+        assertTrue(results.all { it.sourceCount == 2 && it.alternates.size == 1 })
+        assertEquals(
+            options.map { it.url }.toSet(),
+            results.flatMap { listOf(it.url) + it.alternates.map { alternate -> alternate.url } }.toSet(),
+        )
+        assertTrue(results.all { it.masterUrl.isNotBlank() })
+    }
+
+    @Test fun confirmedPlayerSourceRepresentsItsQualityGroup() {
+        val variant = source("https://cdn-b.example/1080/index.m3u8", "1080p", "hls")
+            .copy(origin = "master", masterUrl = "https://cdn-b.example/master.m3u8",
+                mimeHint = "application/vnd.apple.mpegurl")
+        val playing = PlayerMediaCandidate(
+            url = "https://cdn-a.example/1080/index.m3u8", page = variant.page, frame = "frame-1",
+            duration = 1450.0, width = 1920, height = 1080,
+            renderedWidth = 640.0, renderedHeight = 360.0, source = "hls", receivedAt = 100L,
+        )
+        val result = BrowserMediaResults.combine(listOf(playing), listOf(variant)).single()
+        assertEquals(playing.url, result.url)
+        assertEquals(listOf(variant.url), result.alternates.map { it.url })
+    }
+
+    @Test fun directVideoDuplicatesNeedTheSameStemAndUnknownQualityNeverGroups() {
+        val first = source("https://cdn-a.example/ep01-720p.mp4", "720p")
+        val mirror = source("https://cdn-b.example/ep01-720p.mp4?token=rotated", "720p")
+        val nextEpisode = source("https://cdn-a.example/ep02-720p.mp4", "720p")
+        val results = BrowserMediaResults.combine(emptyList(), listOf(first, mirror, nextEpisode))
+        assertEquals(2, results.size)
+        assertEquals(2, results.single { it.url == first.url || it.alternates.any { alt -> alt.url == first.url } }.sourceCount)
+        assertEquals(1, results.single { it.url == nextEpisode.url }.sourceCount)
+
+        val unknownA = source("https://cdn-a.example/stream.m3u8", "Qualidade não informada", "hls")
+        val unknownB = source("https://cdn-b.example/stream.m3u8", "Qualidade não informada", "hls")
+        assertEquals(2, BrowserMediaResults.combine(emptyList(), listOf(unknownA, unknownB)).size)
+
+        val muxed = source("https://cdn-a.example/1080/index.m3u8", "1080p", "hls")
+            .copy(origin = "master", masterUrl = "https://cdn-a.example/master.m3u8")
+        val separate = muxed.copy(
+            url = "https://cdn-b.example/1080/index.m3u8", separateAudio = true,
+            masterUrl = "https://cdn-b.example/master.m3u8",
+        )
+        assertEquals(2, BrowserMediaResults.combine(emptyList(), listOf(muxed, separate)).size)
+    }
+
     @Test fun packageMimeEvidenceIsNotInferredFromAnExtensionOrMimeHint() {
         val url = "https://media.example/video.mp4"
         val page = "https://example.org/watch"

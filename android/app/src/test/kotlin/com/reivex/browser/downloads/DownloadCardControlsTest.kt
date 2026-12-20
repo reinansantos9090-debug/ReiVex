@@ -21,10 +21,14 @@ class DownloadCardControlsTest {
 
     @Test
     fun `only confirmed link failures ask for a new link`() {
-        for (status in listOf(401,403,404,410)) {
+        for (status in listOf(401,404,410)) {
             assertEquals(DownloadCardAction.RENEW_LINK, downloadCardAction("ERROR", status))
             assertEquals(DownloadCardAction.RESUME, downloadCardAction("PAUSED", status))
         }
+        // 403 may be transient on a still-valid link: retry is primary,
+        // updating the link remains available in the card menu.
+        assertEquals(DownloadCardAction.RESUME, downloadCardAction("ERROR", 403))
+        assertEquals(DownloadCardAction.RESUME, downloadCardAction("PAUSED", 403))
         for (status in listOf(-1,200,408,429,500,503)) {
             assertEquals(DownloadCardAction.RESUME, downloadCardAction("ERROR", status))
         }

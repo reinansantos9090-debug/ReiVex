@@ -260,6 +260,78 @@ class BrowserMediaPackagePolicyTest {
         assertFalse(current(private = true))
     }
 
+    private fun rendition(
+        url: String, quality: String, master: String = "", format: String = "hls",
+        playerConfirmed: Boolean = false, separateAudio: Boolean = false,
+    ) = BrowserMediaPackagePolicy.Candidate(
+        url, page, format, quality = quality, masterUrl = master,
+        playerConfirmed = playerConfirmed, separateAudio = separateAudio,
+    )
+
+    @Test fun preselectionKeepsOnlyBestQualityPerVideoAndAllIndependentItems() {
+        val master = "https://cdn.test/master.m3u8"
+        val high = rendition("https://cdn.test/1080/index.m3u8", "1080p", master)
+        val medium = rendition("https://cdn.test/720/index.m3u8", "720p", master)
+        val low = rendition("https://cdn.test/480/index.m3u8", "480p", master)
+        val document = candidate(url = "https://cdn.test/manual.pdf", format = "file")
+        val audio = candidate(url = "https://cdn.test/track.m4a", format = "audio")
+        val unknown = rendition("https://cdn.test/stream.m3u8", "Qualidade não informada")
+        assertEquals(
+            setOf(high.url, document.url, audio.url, unknown.url),
+            BrowserMediaPackagePolicy.preselectedUrls(listOf(medium, document, low, audio, unknown, high)),
+        )
+    }
+
+    @Test fun preselectionKeepsOneSourceWhenTwoMastersDuplicateEveryQuality() {
+        val masterA = "https://cdn-a.test/master.m3u8"
+        val masterB = "https://cdn-b.test/master.m3u8"
+        val a1080 = rendition("https://cdn-a.test/1080/index.m3u8", "1080p", masterA)
+        val a720 = rendition("https://cdn-a.test/720/index.m3u8", "720p", masterA)
+        val b1080 = rendition("https://cdn-b.test/1080/index.m3u8", "1080p", masterB, playerConfirmed = true)
+        val b720 = rendition("https://cdn-b.test/720/index.m3u8", "720p", masterB)
+        assertEquals(
+            setOf(b1080.url),
+            BrowserMediaPackagePolicy.preselectedUrls(listOf(a1080, a720, b720, b1080)),
+        )
+    }
+
+    @Test fun preselectionDoesNotCollapseDistinctDirectEpisodes() {
+        val ep01High = rendition("https://cdn.test/ep01-1080p.mp4", "1080p", format = "video")
+        val ep01Low = rendition("https://cdn.test/ep01-720p.mp4", "720p", format = "video")
+        val ep02 = rendition("https://cdn.test/ep02-720p.mp4", "720p", format = "video")
+        assertEquals(
+            setOf(ep01High.url, ep02.url),
+            BrowserMediaPackagePolicy.preselectedUrls(listOf(ep01Low, ep02, ep01High)),
+        )
+    }
+
+    @Test fun iframeCandidatesAreAcceptedOnlyForVouchedSourcePages() {
+        val iframePage = "https://player.test/embed/episode-1"
+        val fromIframe = candidate(url = "https://cdn.test/1080/index.m3u8", pageUrl = iframePage, format = "hls")
+        val foreign = candidate(url = "https://cdn.test/other.mp4", pageUrl = "https://other.test/watch")
+        val review = checkNotNull(BrowserMediaPackagePolicy.review(
+            listOf(fromIframe, foreign), page, eligible = true, sourcePages = setOf(iframePage),
+        ))
+        assertEquals(page, review.page)
+        assertEquals(listOf(fromIframe), review.candidates)
+        assertEquals(1, review.skipped)
+        // Without vouching, the previous same-page-only boundary holds.
+        val unvouched = checkNotNull(BrowserMediaPackagePolicy.review(
+            listOf(fromIframe), page, eligible = true,
+        ))
+        assertTrue(unvouched.candidates.isEmpty())
+        assertEquals(1, unvouched.skipped)
+    }
+
+    @Test fun packageNamesCarryQualitySoRenditionsDoNotCollide() {
+        val variant = rendition("https://cdn.test/1080/index.m3u8", "1080p", "https://cdn.test/master.m3u8")
+        assertEquals("video-1080p", BrowserMediaPackagePolicy.enqueueFileName(variant))
+        val direct = rendition("https://cdn.test/episode.mp4", "720p", format = "video")
+        assertEquals("episode-720p.mp4", BrowserMediaPackagePolicy.fileName(direct))
+        val alreadyLabelled = rendition("https://cdn.test/episode-720p.mp4", "720p", format = "video")
+        assertEquals("episode-720p.mp4", BrowserMediaPackagePolicy.fileName(alreadyLabelled))
+    }
+
     @Test fun onlyDownloadNowWithInsertedItemsAndCurrentContextReleasesPackageQueue() {
         assertTrue(BrowserMediaPackagePolicy.shouldReleaseQueue(
             BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW, 1, true,

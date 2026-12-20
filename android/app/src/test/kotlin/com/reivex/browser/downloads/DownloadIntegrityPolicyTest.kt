@@ -95,8 +95,110 @@ class DownloadIntegrityPolicyTest {
         assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"","\"etag-2\"",4,4))
         assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"",null,4,4))
         assertFalse(confirmedDownloadResume(2,206,"\"etag-1\"","\"etag-1\"",4,5))
-        assertFalse(confirmedDownloadResume(2,206,null,"\"etag-1\"",4,4))
+        // No validator was ever given: an exact total match on the 206
+        // keeps the prefix instead of restarting from zero.
+        assertTrue(confirmedDownloadResume(2,206,null,"\"etag-1\"",4,4))
+        assertFalse(confirmedDownloadResume(2,206,null,"\"etag-1\"",4,5))
         assertTrue(confirmedDownloadResume(0,206,null,null,-1,4))
+    }
+
+    private fun resumeDecision(
+        stored: DownloadResumeIdentity,
+        response: DownloadResumeIdentity,
+        storedTotal: Long = 100,
+        responseTotal: Long = 100,
+        rangeStart: Long? = 40,
+        rangeEnd: Long? = 99,
+        contentLength: Long = 60,
+    ) = confirmedDownloadResume(
+        40, 206, stored, response, storedTotal, responseTotal,
+        rangeStart, rangeEnd, contentLength,
+    )
+
+    @Test fun weakEtagAndLastModifiedResumeWithoutStrongEtag() {
+        val date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        val newer = "Thu, 22 Oct 2015 07:28:00 GMT"
+        // Weak ETag matches and total matches: append. It is never If-Range.
+        assertTrue(resumeDecision(
+            downloadResumeIdentity("W/\"weak-1\"", null),
+            downloadResumeIdentity("W/\"weak-1\"", null),
+        ))
+        assertNull(downloadResumeIdentity("W/\"weak-1\"", null).ifRangeValidator)
+        assertNull(downloadIfRangeValidator("W/\"weak-1\""))
+        // Weak ETag changed, or total changed: server indicated a change.
+        assertFalse(resumeDecision(
+            downloadResumeIdentity("W/\"weak-1\"", null),
+            downloadResumeIdentity("W/\"weak-2\"", null),
+        ))
+        assertFalse(resumeDecision(
+            downloadResumeIdentity("W/\"weak-1\"", null),
+            downloadResumeIdentity("W/\"weak-1\"", null),
+            responseTotal = 101, rangeEnd = 100, contentLength = 61,
+        ))
+        // Last-Modified alone resumes, and may be sent as If-Range.
+        assertTrue(resumeDecision(
+            downloadResumeIdentity(null, date),
+            downloadResumeIdentity(null, date),
+        ))
+        assertEquals(date, downloadResumeIdentity(null, date).ifRangeValidator)
+        assertFalse(resumeDecision(
+            downloadResumeIdentity(null, date),
+            downloadResumeIdentity(null, newer),
+        ))
+        // Stored date, response now also carries a strong ETag: the
+        // matching date still confirms the same representation.
+        assertTrue(resumeDecision(
+            downloadResumeIdentity(null, date),
+            downloadResumeIdentity("\"strong-1\"", date),
+        ))
+        // Stored strong ETag must be repeated; a matching date cannot
+        // substitute for a changed or missing strong tag.
+        assertFalse(resumeDecision(
+            downloadResumeIdentity("\"strong-1\"", date),
+            downloadResumeIdentity("\"strong-2\"", date),
+        ))
+        assertFalse(resumeDecision(
+            downloadResumeIdentity("\"strong-1\"", date),
+            downloadResumeIdentity(null, date),
+        ))
+        // Garbage validators are not identity evidence.
+        assertTrue(downloadResumeIdentity("not-quoted", "yesterday").isEmpty)
+        assertNull(downloadIfRangeValidator("not-quoted"))
+    }
+
+    @Test fun unvalidatedResumeValidatesRangeAndTotal() {
+        val none = DownloadResumeIdentity()
+        assertTrue(resumeDecision(none, none))
+        assertTrue(resumeDecision(none, downloadResumeIdentity("W/\"w\"", null)))
+        // Changed total, wrong range start, or length disagreement: refuse.
+        assertFalse(resumeDecision(none, none, responseTotal = 99, rangeEnd = 98, contentLength = 59))
+        assertFalse(resumeDecision(none, none, rangeStart = 0, rangeEnd = 99, contentLength = 100))
+        assertFalse(resumeDecision(none, none, contentLength = 59))
+        assertFalse(resumeDecision(none, none, rangeStart = null, rangeEnd = null))
+        // Unknown stored total has no size anchor without a validator.
+        assertFalse(resumeDecision(none, none, storedTotal = -1))
+        // Unknown complete length needs the stored total as EOF anchor.
+        val date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        assertTrue(resumeDecision(
+            downloadResumeIdentity(null, date), downloadResumeIdentity(null, date),
+            responseTotal = -1,
+        ))
+        assertFalse(resumeDecision(
+            downloadResumeIdentity(null, date), downloadResumeIdentity(null, date),
+            storedTotal = -1, responseTotal = -1,
+        ))
+    }
+
+    @Test fun storedIdentityReadsLegacyAndExplicitFields() {
+        val date = "Wed, 21 Oct 2015 07:28:00 GMT"
+        assertEquals("\"v1\"", storedDownloadResumeIdentity("\"v1\"", null, null).strongEtag)
+        assertEquals(date, storedDownloadResumeIdentity(date, null, null).lastModified)
+        val merged = storedDownloadResumeIdentity("\"v1\"", "W/\"w1\"", date)
+        assertEquals("\"v1\"", merged.strongEtag)
+        assertEquals("W/\"w1\"", merged.weakEtag)
+        assertEquals(date, merged.lastModified)
+        assertEquals("\"v1\"", merged.ifRangeValidator)
+        assertTrue(storedDownloadResumeIdentity("", "", "").isEmpty)
     }
 
     @Test fun providerNameIsPureDisplayAndDoesNotIncludePathOrFormattingControls() {

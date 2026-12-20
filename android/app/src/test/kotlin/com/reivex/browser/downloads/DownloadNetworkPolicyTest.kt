@@ -76,4 +76,51 @@ class DownloadNetworkPolicyTest {
             DownloadNetworkPolicy.resolvePublicAddresses("8.8.8.8").single().hostAddress,
         )
     }
+
+    @Test fun mixedDnsAnswerKeepsOnlyPublicAddresses() {
+        // CGNAT / fake-IP VPN / ULA answers next to a public one must not
+        // reject the host, and must never be connected to: the pin list
+        // contains only the validated public addresses, IPv4 first.
+        val mixed = listOf(
+            "100.64.0.1", "198.18.0.7", "fd00::1", "192.168.1.1",
+            "2606:4700:4700::1111", "93.184.216.34", "93.184.216.34",
+        ).map { InetAddress.getByName(it) }
+        val filtered = DownloadNetworkPolicy.filterPublicAddresses(mixed)
+        assertEquals(
+            listOf("93.184.216.34", "2606:4700:4700::1111"),
+            filtered.map { it.hostAddress },
+        )
+        // No public address at all: still refused whole.
+        assertTrue(DownloadNetworkPolicy.filterPublicAddresses(
+            listOf("100.64.0.1", "10.0.0.1", "::1").map { InetAddress.getByName(it) },
+        ).isEmpty())
+    }
+
+    @Test fun registrableDomainScopesSitesAndTenants() {
+        assertEquals("example.com",
+            DownloadNetworkPolicy.registrableDomain("seg.cdn.example.com"))
+        assertEquals("example.com.br",
+            DownloadNetworkPolicy.registrableDomain("cdn.example.com.br"))
+        assertEquals("d111.cloudfront.net",
+            DownloadNetworkPolicy.registrableDomain("d111.cloudfront.net"))
+        assertNull(DownloadNetworkPolicy.registrableDomain("com.br"))
+        assertNull(DownloadNetworkPolicy.registrableDomain("localhost"))
+        assertEquals("8.8.8.8", DownloadNetworkPolicy.registrableDomain("8.8.8.8"))
+        assertTrue(DownloadNetworkPolicy.sameRegistrableDomain(
+            "playlist.example.com", "seg.example.com"))
+        assertFalse(DownloadNetworkPolicy.sameRegistrableDomain(
+            "d111.cloudfront.net", "d222.cloudfront.net"))
+        assertFalse(DownloadNetworkPolicy.sameRegistrableDomain(
+            "a.example.com.br", "b.other.com.br"))
+    }
+
+    @Test fun dnsPinCacheExpires() {
+        var now = 0L
+        val cache = DownloadDnsPinCache(ttlMillis = 60_000) { now }
+        val addresses = listOf(InetAddress.getByName("93.184.216.34"))
+        cache.put("CDN.Example.com", addresses)
+        assertEquals(addresses, cache.get("cdn.example.com"))
+        now = 61_000L
+        assertNull(cache.get("cdn.example.com"))
+    }
 }

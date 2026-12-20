@@ -12,7 +12,10 @@ internal sealed interface DownloadCardProgress {
 internal fun downloadCardAction(state: String, httpStatus: Int = -1): DownloadCardAction? = when {
     state == "COMPLETE" -> DownloadCardAction.OPEN
     state in DownloadState.pending && state != "SAVING" -> DownloadCardAction.PAUSE
-    state == "ERROR" && httpStatus in setOf(401,403,404,410) -> DownloadCardAction.RENEW_LINK
+    // 403 can be a transient CDN/session refusal of a still-valid link, so
+    // the primary action retries it; "Atualizar link" stays in the card
+    // menu for ERROR items. 401/404/410 still ask for a fresh link first.
+    state == "ERROR" && httpStatus in setOf(401,404,410) -> DownloadCardAction.RENEW_LINK
     state == "PAUSED" || state == "ERROR" -> DownloadCardAction.RESUME
     state == "CORRUPT" -> DownloadCardAction.RESTART
     else -> null

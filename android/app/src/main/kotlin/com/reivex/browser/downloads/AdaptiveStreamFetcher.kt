@@ -16,6 +16,11 @@ internal class AdaptiveStreamFetcher(
     private val useOkHttp: Boolean,
     private val pacer: DownloadChunkPacer? = null,
     private val transferProxy: DownloadTransferProxy? = null,
+    // One fetcher serves one adaptive job, so these default to fresh
+    // per-job instances: signed cookies set by the manifest reach its
+    // segments, and validated DNS pins are reused across segments.
+    private val cookieJar: DownloadCookieJar = DownloadCookieJar(),
+    private val dnsPinCache: DownloadDnsPinCache = DownloadDnsPinCache(),
 ) {
     var beforeMediaBody: ((immediately: Boolean) -> Unit)? = null
 
@@ -36,7 +41,8 @@ internal class AdaptiveStreamFetcher(
             end = span?.end, credentialOrigin = origin,
             allowMediaHttpDowngrade = allowMediaHttpDowngrade && !sensitiveResource,
             redirectCookieProvider = effectiveDownloadCookieProvider(cookies, profileBound),
-            useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy)
+            useOkHttp = useOkHttp, browserProfileBound = profileBound, transferProxy = transferProxy,
+            cookieJar = cookieJar, dnsPinCache = dnsPinCache)
         try {
             val status = connection.responseCode
             throwIfRetryableDownloadHttpStatus(status) { connection.getHeaderField("Retry-After") }

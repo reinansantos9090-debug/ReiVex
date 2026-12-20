@@ -2449,7 +2449,12 @@ class DownloadBrowserActivity: ComponentActivity() {
                             .orEmpty().firstOrNull { it.quality == source.quality }
                     }
                     if (!current() || pendingOffer != null) return@launch
-                    if (selected != null) offer(selected.url, transferAgent(browser.settings.userAgentString), null,
+                    // Separate-audio variant: enqueue its master so the
+                    // audio rendition is muxed in, never the silent variant.
+                    if (selected != null) offer(
+                        if (selected.separateAudio && selected.masterUrl.isNotBlank()) selected.masterUrl
+                        else selected.url,
+                        transferAgent(browser.settings.userAgentString), null,
                         "application/vnd.apple.mpegurl", request.title.ifBlank { title }, source.page)
                     else {
                         error = "Não foi possível consultar essa qualidade. Tente novamente pelo botão de download."
@@ -3625,7 +3630,13 @@ class DownloadBrowserActivity: ComponentActivity() {
 
         val actionableCandidates = remember(candidates, captureDismissalUi, tab.url, mainFrameEpoch, privateOpen,
             activeTabId, activeProfileId) {
-            if (captureDismissalUi == null) candidates else candidates.filterNot { isCaptureHidden(tab.url, it.url) }
+            if (captureDismissalUi == null) candidates else candidates.mapNotNull { choice ->
+                // Hiding one source of a grouped rendition promotes the
+                // next source instead of hiding the whole quality.
+                val sources = (listOf(choice) + choice.alternates)
+                    .filterNot { isCaptureHidden(tab.url, it.url) }
+                sources.firstOrNull()?.copy(alternates = sources.drop(1))
+            }
         }
         fun autoScrollContext() = BrowserAutoScroll.Context(
             tabId = activeTabId,
@@ -4717,6 +4728,7 @@ class DownloadBrowserActivity: ComponentActivity() {
             val dismissalUi = currentDismissalUi(pageForDismissal)
             val hiddenCount = dismissalUi?.let { captureDismissals.hiddenCount(it.token) } ?: 0
             var requestedFilter by remember { mutableStateOf(BrowserFileFilter.ALL) }
+            var expandedSources by remember { mutableStateOf<Set<String>>(emptySet()) }
             val totalByFilter = remember(actionableCandidates) {
                 BrowserFileFilter.entries.associateWith { filter ->
                     actionableCandidates.count { filter.accepts(it.format) }
@@ -4745,9 +4757,16 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 shape = MaterialTheme.shapes.large,
                                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             ) {
+                                val totalSources = actionableCandidates.sumOf { it.sourceCount }
                                 Text(
-                                    if (actionableCandidates.size == 1) "1 arquivo detectado"
-                                    else "${actionableCandidates.size} arquivos detectados",
+                                    when {
+                                        actionableCandidates.size == 1 && totalSources == 1 ->
+                                            "1 arquivo detectado"
+                                        totalSources > actionableCandidates.size ->
+                                            "${actionableCandidates.size} opções detectadas " +
+                                                "($totalSources fontes; duplicados agrupados por qualidade)"
+                                        else -> "${actionableCandidates.size} arquivos detectados"
+                                    },
                                     modifier = Modifier.padding(12.dp),
                                     style = MaterialTheme.typography.titleSmall,
                                 )
@@ -4805,6 +4824,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         "file" -> "Arquivo"
                                         else -> "Vídeo"
                                     }
+                                    Column {
                                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                         TextButton(
                                             modifier = Modifier.weight(1f),
@@ -4812,7 +4832,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             onClick=pickDetected@{
                                                 if (isCaptureHidden(tab.url, item.url)) return@pickDetected
                                                 showMedia=false
-                                                offer(item.url,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
+                                                offer(item.downloadUrl,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
                                                     when(item.format) {
                                                         "hls" -> "application/vnd.apple.mpegurl"
                                                         "dash" -> "application/dash+xml"
@@ -4837,9 +4857,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                     else -> "Fonte encontrada"
                                                 }
                                                 val quality = item.quality.takeUnless {item.format in setOf("file", "audio")}
-                                                Text(listOfNotNull(quality, formatLabel, sourceLabel).joinToString(" • "),
-                                                    maxLines=2)
-                                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada") {
+                                                Text(listOfNotNull(quality, formatLabel, sourceLabel,
+                                                    "${item.sourceCount} fontes".takeIf { item.alternates.isNotEmpty() },
+                                                ).joinToString(" • "), maxLines=2)
+                                                if(item.format in setOf("file", "audio") || quality=="Qualidade não informada" ||
+                                                    item.alternates.isNotEmpty()) {
                                                     val displayName=DownloadResourceIdentity.bestName(
                                                         item.disposition.takeIf {it.isNotBlank()}, item.url,
                                                         item.mimeHint.takeIf {it.isNotBlank()},
@@ -4848,9 +4870,11 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                         overflow=androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                                                         style=MaterialTheme.typography.bodySmall)
                                                 }
-                                                if(!supported) Text(
-                                                    if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
-                                                    else "DASH ainda não é compatível com o downloader",
+                                                if(item.separateAudio && item.masterUrl.isNotBlank() && item.masterUrl!=item.url) Text(
+                                                    "Áudio separado incluído (qualidade máxima do master)",
+                                                    style=MaterialTheme.typography.bodySmall,
+                                                ) else if(!supported) Text(
+                                                    "DASH ainda não é compatível com o downloader",
                                                     style=MaterialTheme.typography.bodySmall,
                                                 )
                                             }
@@ -4858,6 +4882,59 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         if (pageForDismissal != null && item.page == pageForDismissal.pageUrl) {
                                             TextButton(onClick = { hideDetectedChoice(pageForDismissal, item) }) { Text("Ocultar") }
                                         }
+                                    }
+                                    if (item.alternates.isNotEmpty()) {
+                                        val expanded = item.url in expandedSources
+                                        TextButton(onClick = {
+                                            expandedSources = if (expanded) expandedSources - item.url
+                                                else expandedSources + item.url
+                                        }) {
+                                            Text(if (expanded) "Ocultar fontes alternativas"
+                                                else "Ver ${item.alternates.size} fonte(s) alternativa(s) desta qualidade")
+                                        }
+                                        if (expanded) item.alternates.forEach { alternate ->
+                                            TextButton(
+                                                modifier = Modifier.fillMaxWidth().padding(start = 24.dp),
+                                                onClick = pickAlternate@{
+                                                    if (isCaptureHidden(tab.url, alternate.url)) return@pickAlternate
+                                                    showMedia = false
+                                                    // A separate-audio variant alone would
+                                                    // publish a silent video; enqueue its master.
+                                                    val alternateUrl = if (alternate.separateAudio &&
+                                                        alternate.masterUrl.isNotBlank() &&
+                                                        alternate.masterUrl != alternate.url
+                                                    ) alternate.masterUrl else alternate.url
+                                                    offer(alternateUrl, transferAgent(browser.settings.userAgentString),
+                                                        alternate.disposition.takeIf { it.isNotBlank() },
+                                                        when (alternate.format) {
+                                                            "hls" -> "application/vnd.apple.mpegurl"
+                                                            "dash" -> "application/dash+xml"
+                                                            else -> alternate.mimeHint.takeIf { it.isNotBlank() }
+                                                        },
+                                                        title, alternate.page, alternate.capture,
+                                                        providerEstimatedSize = alternate.estimatedBytes ?:
+                                                            DownloadSizeIntelligence
+                                                                .fromSharedMetadata(alternate.quality)?.bytes,
+                                                        responseObserved = alternate.confirmedResponse,
+                                                        declaredAudio = alternate.declaredAudio)
+                                                },
+                                            ) {
+                                                Column(Modifier.fillMaxWidth()) {
+                                                    val host = runCatching { java.net.URI(alternate.url).host }
+                                                        .getOrNull().orEmpty()
+                                                    Text(listOfNotNull(
+                                                        alternate.quality.takeUnless {
+                                                            it.isBlank() || it == "Qualidade não informada"
+                                                        },
+                                                        formatLabel, host.takeIf { it.isNotBlank() },
+                                                        "áudio separado".takeIf { alternate.separateAudio },
+                                                    ).joinToString(" • "), maxLines = 1,
+                                                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                                        style = MaterialTheme.typography.bodySmall)
+                                                }
+                                            }
+                                        }
+                                    }
                                     }
                                 }
                             }
@@ -4892,10 +4969,30 @@ class DownloadBrowserActivity: ComponentActivity() {
                             ) return@packageClick
                             val capturedAt = System.nanoTime() / 1_000_000
                             val packageOptions = sourceOptions.available(capturedAt)
-                            val namingByUrl = BrowserMediaPackagePolicy.capturedNames(page, packageOptions)
-                            val hlsPeaksByUrl = BrowserMediaPackagePolicy.capturedHlsPeaks(page, packageOptions, capturedAt)
-                            val hlsMetadata = BrowserHlsVariantMetadata.captured(page, packageOptions, capturedAt)
-                            val inputs = visible.map { item -> BrowserMediaPackagePolicy.Candidate(
+                            // Grouped duplicate sources stay individually
+                            // selectable in the package; only preselection
+                            // collapses them to the best quality/source.
+                            val packageChoices = visible.flatMap { listOf(it) + it.alternates }
+                            // Candidates may come from an embedded-player
+                            // iframe: their source page differs from the top
+                            // page. Vouch exactly the frame pages behind the
+                            // choices already listed for this document, and
+                            // scope name/HLS evidence to each source page so
+                            // evidence never crosses page boundaries.
+                            val sourcePages = packageChoices.mapTo(linkedSetOf()) { it.page }
+                            val namingBySource = sourcePages.flatMap { sourcePage ->
+                                BrowserMediaPackagePolicy.capturedNames(sourcePage, packageOptions)
+                                    .map { (url, evidence) -> (url to sourcePage) to evidence }
+                            }.toMap()
+                            val hlsPeaksBySource = sourcePages.flatMap { sourcePage ->
+                                BrowserMediaPackagePolicy.capturedHlsPeaks(sourcePage, packageOptions, capturedAt)
+                                    .map { (url, peak) -> (url to sourcePage) to peak }
+                            }.toMap()
+                            val hlsMetadataBySource = sourcePages.flatMap { sourcePage ->
+                                BrowserHlsVariantMetadata.captured(sourcePage, packageOptions, capturedAt)
+                                    .map { (url, hints) -> (url to sourcePage) to hints }
+                            }.toMap()
+                            val inputs = packageChoices.map { item -> BrowserMediaPackagePolicy.Candidate(
                                 item.url, item.page, item.format,
                                 item.estimatedBytes ?: DownloadSizeIntelligence.fromSharedMetadata(item.quality)?.bytes,
                                 observedCredential = hasObservedExportCredential(item.url),
@@ -4903,20 +5000,27 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 mime = item.reportedMime,
                                 durationSeconds = item.capture?.duration,
                                 captureEvidence = item.captureEvidence,
-                                namingEvidence = namingByUrl[item.url].takeIf { item.page == page },
-                                hlsPeakBitsPerSecond = hlsPeaksByUrl[item.url].takeIf { item.page == page && item.format == "hls" },
-                                hlsVariantMetadata = hlsMetadata[item.url].takeIf { item.page == page && item.format == "hls" },
+                                namingEvidence = namingBySource[item.url to item.page],
+                                hlsPeakBitsPerSecond = hlsPeaksBySource[item.url to item.page]
+                                    .takeIf { item.format == "hls" },
+                                hlsVariantMetadata = hlsMetadataBySource[item.url to item.page]
+                                    .takeIf { item.format == "hls" },
                                 targetAllowed = BrowserDownloadTargetPolicy.allows(
                                     item.url, item.mimeHint, item.disposition, item.confirmedResponse,
                                     item.capture != null, item.declaredAudio,
                                 ),
+                                quality = item.quality,
+                                masterUrl = item.masterUrl,
+                                separateAudio = item.separateAudio,
+                                playerConfirmed = item.capture != null,
                             ) }
                             BrowserMediaPackagePolicy.review(
                                 inputs, page, eligible = true,
                                 candidatesMayBeTruncated = candidates.count { activeFilter.accepts(it.format) } >= 96,
+                                sourcePages = sourcePages,
                             )?.let { review ->
                                 mediaPackageRequest = BrowserMediaPackageRequest(
-                                    review, visible.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
+                                    review, packageChoices.associateBy { it.url }, activeProfileId, mainFrameEpoch, tab.id, browser,
                                     filter = activeFilter,
                                 )
                                 showMedia = false
@@ -5118,9 +5222,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                         ?: return@confirm
                     // Snapshot only lightweight references on Main. Names and player
                     // evidence are prepared in bounded chunks on a worker dispatcher.
-                    val headers = transferAgent(request.webView.settings.userAgentString).orEmpty()
+                    val packageUserAgent = transferAgent(request.webView.settings.userAgentString).orEmpty()
                         .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
-                        ?.let { mapOf("User-Agent" to it) }.orEmpty()
                     submitting = true
                     scope.launch(Dispatchers.Main.immediate) {
                         var group: DownloadQueueGroup? = null
@@ -5144,9 +5247,26 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     val item = selected[index]
                                     if (!requestStillCurrent()) break@packageLoop
                                     val choice = request.choices[item.url]
-                                    if (choice == null || choice.page != item.page || hasObservedExportCredential(item.url)) {
+                                    // A separate-audio variant alone would publish
+                                    // a silent video; its master carries every
+                                    // rendition. Other items enqueue as detected.
+                                    val enqueueUrl = if (item.separateAudio && item.masterUrl.isNotBlank() &&
+                                        item.masterUrl != item.url
+                                    ) item.masterUrl else item.url
+                                    if (choice == null || choice.page != item.page ||
+                                        hasObservedExportCredential(item.url) ||
+                                        hasObservedExportCredential(enqueueUrl)
+                                    ) {
                                         skipped++
                                         continue
+                                    }
+                                    // Referer is the frame page that exposed the
+                                    // item (embedded player included), as in the
+                                    // single-download offer; observed custom
+                                    // headers/credentials are never copied here.
+                                    val itemHeaders = buildMap {
+                                        packageUserAgent?.let { put("User-Agent", it) }
+                                        if (item.page.isNotBlank()) put("Referer", item.page)
                                     }
                                     val input = withContext(Dispatchers.Default) {
                                         val filename = BrowserMediaPackagePolicy.enqueueFileName(item)
@@ -5162,8 +5282,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     }
                                     try {
                                         downloadStore.enqueue(
-                                            url = item.url, name = input.filename, destination = destination,
-                                            expectedHash = "", hashType = "SHA-256", headers = headers,
+                                            url = enqueueUrl, name = input.filename, destination = destination,
+                                            expectedHash = "", hashType = "SHA-256", headers = itemHeaders,
                                             automaticName = true,
                                             playerCapture = input.evidence?.let { org.json.JSONObject(it) },
                                             hlsHint = item.format == "hls", detectedSize = item.knownBytes,
@@ -5173,7 +5293,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             beforePackageInsert = {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()
-                                                    if (hasObservedExportCredential(item.url)) throw BrowserMediaPackageItemUnavailable()
+                                                    if (hasObservedExportCredential(item.url) ||
+                                                        hasObservedExportCredential(enqueueUrl)
+                                                    ) throw BrowserMediaPackageItemUnavailable()
                                                 }
                                             },
                                         )

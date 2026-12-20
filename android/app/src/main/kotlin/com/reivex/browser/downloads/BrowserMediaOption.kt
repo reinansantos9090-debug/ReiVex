@@ -117,7 +117,136 @@ internal data class BrowserDownloadChoice(
     val origin: String = "",
     val reportedMime: String? = null,
     val captureEvidence: BrowserCaptureSourceEvidence? = null,
-)
+    // Master playlist this variant came from, when known. Kept so package
+    // grouping can tell renditions of one video from independent files and
+    // so a separate-audio variant is never treated as a standalone file.
+    val masterUrl: String = "",
+    // Native receipt time of the newest observation merged into this choice.
+    // Only a tie-breaker between duplicate sources; never shown to the user.
+    val receivedAt: Long = 0L,
+    // Other detected sources of this same rendition (same format, quality
+    // and audio layout, different URL/host/token), best evidence first.
+    // They stay selectable; grouping only removes the duplicate rows.
+    val alternates: List<BrowserDownloadChoice> = emptyList(),
+) {
+    /** How many detected sources this row represents, itself included. */
+    val sourceCount: Int get() = 1 + alternates.size
+
+    /** URL to enqueue. With separate audio the master is the only URL
+     * that carries every rendition; the engine muxes video+audio from
+     * it. Trade-off: the engine picks the highest-bandwidth variant of
+     * the master, which may be above the quality row the user tapped. */
+    val downloadUrl: String
+        get() = if (separateAudio && masterUrl.isNotBlank() && masterUrl != url) masterUrl else url
+}
+
+/**
+ * Rendition identity shared by the detected-media list and the package.
+ *
+ * Two URLs are the same rendition when format, quality height, audio layout
+ * and container agree. Direct video files additionally need the same file
+ * stem, so distinct episodes that merely share a quality never collapse.
+ * Unknown quality is never grouped: it may be any content.
+ */
+internal object BrowserMediaRendition {
+    private val heightPattern = Regex("""(?i)(?:^|[^0-9])(\d{2,4})\s*p(?:\d{2,3}(?:fps)?)?(?:[^a-z0-9]|$)""")
+    private val dimensionsPattern = Regex("""(?i)(?:^|[^0-9])(\d{2,4})\s*[x×]\s*(\d{2,4})(?:[^0-9]|$)""")
+    private val containers = setOf(
+        "m3u8", "mpd", "mp4", "mkv", "webm", "m4v", "mov", "ts", "m2ts",
+        "avi", "flv", "wmv", "3gp", "mpg", "mpeg",
+    )
+    private val genericStems = setOf(
+        "index", "master", "playlist", "manifest", "stream", "video", "media",
+        "file", "download", "output", "chunk", "segment", "variant", "rendition",
+        "hls", "dash", "source", "player", "watch", "embed", "default", "main",
+    )
+
+    /** Quality height in pixels, or null when the label carries none. */
+    fun height(quality: String): Int? {
+        heightPattern.find(quality)?.groupValues?.get(1)?.toIntOrNull()
+            ?.takeIf { it in 90..4320 }?.let { return it }
+        val dimensions = dimensionsPattern.find(quality) ?: return null
+        val width = dimensions.groupValues[1].toIntOrNull() ?: return null
+        val height = dimensions.groupValues[2].toIntOrNull() ?: return null
+        // Vertical video reports 1080x1920; the smaller side is the quality.
+        return minOf(width, height).takeIf { it in 90..4320 }
+    }
+
+    fun isRendition(format: String, quality: String): Boolean =
+        format in setOf("hls", "dash", "video") && height(quality) != null
+
+    private fun container(url: String, format: String, mimeHint: String): String {
+        val extension = runCatching { URI(url).path.orEmpty() }.getOrDefault("")
+            .substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+        if (extension in containers) return extension
+        return when (format) {
+            "hls" -> "m3u8"
+            "dash" -> "mpd"
+            else -> mimeHint.substringBefore(';').substringAfter('/', "")
+                .takeIf { it.isNotBlank() && it.length <= 16 } ?: "sem-container"
+        }
+    }
+
+    /**
+     * File stem without extension, quality tokens or separators, or null
+     * when the name is generic/technical and cannot identify the content.
+     */
+    fun stem(url: String): String? {
+        val name = runCatching { URI(url).path.orEmpty() }.getOrDefault("")
+            .substringAfterLast('/').lowercase(java.util.Locale.ROOT)
+        val stem = name.substringBeforeLast('.', name)
+            .replace(Regex("""(?i)(?:^|[^a-z0-9])(?:\d{2,4}p|2160|1440|1080|720|480|360|240)(?=[^a-z0-9]|$)"""), " ")
+            .filter { it.isLetterOrDigit() }
+        return stem.takeIf { it.length >= 3 && it !in genericStems && !it.all(Char::isDigit) }
+    }
+
+    /** Key shared by duplicate sources of one rendition, or null to keep apart. */
+    fun duplicateKey(
+        format: String, quality: String, separateAudio: Boolean, url: String, mimeHint: String = "",
+    ): String? {
+        val height = height(quality) ?: return null
+        if (format !in setOf("hls", "dash", "video")) return null
+        val base = "$format|$height|$separateAudio|${container(url, format, mimeHint)}"
+        if (format != "video") return base
+        // A direct file needs content identity too: episode-720p.mp4 from
+        // two CDNs is one rendition, ep01-720p and ep02-720p are not.
+        return stem(url)?.let { "$base|$it" }
+    }
+
+    /**
+     * Keys that tie renditions of the same content together across
+     * qualities: the master they were expanded from, the duplicate-source
+     * key, and a meaningful file stem. Used only to preselect one quality
+     * per video in the package; every candidate stays listed.
+     */
+    fun contentKeys(
+        format: String, quality: String, separateAudio: Boolean,
+        url: String, masterUrl: String, mimeHint: String = "",
+    ): List<String> {
+        if (!isRendition(format, quality)) return emptyList()
+        return listOfNotNull(
+            masterUrl.takeIf { it.isNotBlank() }?.let { "master|$it" },
+            duplicateKey(format, quality, separateAudio, url, mimeHint)?.let { "dup|$it" },
+            stem(url)?.let { "$format-stem|$it" },
+        )
+    }
+
+    /** Stronger evidence that this source is the real, playable rendition. */
+    fun evidenceRank(
+        playerConfirmed: Boolean, confirmedResponse: Boolean, origin: String,
+        captureSource: BrowserCaptureSourceEvidence.Source?,
+    ): Int = when {
+        playerConfirmed -> 4
+        confirmedResponse ||
+            captureSource == BrowserCaptureSourceEvidence.Source.PAGE_REPORTED_RESPONSE -> 3
+        origin == "master" ||
+            captureSource == BrowserCaptureSourceEvidence.Source.PLAYLIST_VARIANT -> 2
+        origin in setOf("visible-video", "source", "quality-link", "download-link") ||
+            captureSource == BrowserCaptureSourceEvidence.Source.PAGE_LINK ||
+            captureSource == BrowserCaptureSourceEvidence.Source.PAGE_OR_PLAYER_HINT -> 1
+        else -> 0
+    }
+}
 
 internal object BrowserMediaResults {
     fun combine(
@@ -142,6 +271,8 @@ internal object BrowserMediaResults {
                     option.presentationEvidence(),
                     previous?.takeIf { it.page == option.page }?.captureEvidence,
                 )),
+                option.masterUrl.ifBlank { previous?.masterUrl.orEmpty() },
+                maxOf(option.receivedAt, previous?.receivedAt ?: 0L),
             )
         }
         confirmed.filter(PlayerMediaCandidate::eligible).forEach { item ->
@@ -162,13 +293,40 @@ internal object BrowserMediaResults {
                 reportedMime = previous?.reportedMime,
                 captureEvidence = previous?.takeIf { it.page == item.page }?.captureEvidence
                     ?: BrowserCaptureSourceEvidence.fromCapture(null, null, playerOnly = true),
+                masterUrl = previous?.masterUrl.orEmpty(),
+                receivedAt = maxOf(item.receivedAt, previous?.receivedAt ?: 0L),
             )
         }
         // A master selects among these variants; it is not another resolution.
         val expandedMasters=discovered.filter { BrowserMediaOption.eligible(it) &&
             it.masterUrl.isNotBlank() && it.url!=it.masterUrl && byUrl.containsKey(it.url) }
             .map { it.masterUrl }.toSet()
-        return byUrl.values.filter { it.url !in expandedMasters }.sortedWith(
+        // The same rendition often arrives from two masters/CDNs or with a
+        // rotated token, which exact-URL dedup cannot collapse (the list
+        // showed 1080p HLS twice, 720p HLS twice...). Group those sources
+        // into one row: the best-evidenced source is the representative and
+        // the rest stay reachable as alternates, never silently dropped.
+        val grouped = byUrl.values.filter { it.url !in expandedMasters }
+            .groupBy { choice ->
+                BrowserMediaRendition.duplicateKey(
+                    choice.format, choice.quality, choice.separateAudio, choice.url, choice.mimeHint,
+                ) ?: "url|${choice.url}"
+            }
+            .values.map { sources ->
+                if (sources.size == 1) sources.single() else {
+                    val ranked = sources.sortedWith(
+                        compareByDescending<BrowserDownloadChoice> {
+                            BrowserMediaRendition.evidenceRank(
+                                it.capture != null, it.confirmedResponse, it.origin, it.captureEvidence?.source,
+                            )
+                        }.thenByDescending { it.estimatedBytes != null }
+                            .thenByDescending { it.receivedAt }
+                            .thenBy { it.url },
+                    )
+                    ranked.first().copy(alternates = ranked.drop(1))
+                }
+            }
+        return grouped.sortedWith(
             compareBy<BrowserDownloadChoice> {
                 // Prioritize the original, playable media resource over a
                 // gateway/player page. Keep all qualities selectable.
@@ -180,8 +338,7 @@ internal object BrowserMediaResults {
                     DownloadSourceSelection.Kind.PAGE_OR_GATEWAY -> 3
                 }
             }.thenByDescending {
-                Regex("(2160|1440|1080|720|480|360|240)p").find(it.quality)
-                    ?.groupValues?.get(1)?.toIntOrNull() ?: 0
+                BrowserMediaRendition.height(it.quality) ?: 0
             }.thenBy {
                 if(it.url.substringBefore('?').endsWith(".mp4",true))0 else 1
             }.thenByDescending {it.capture!=null}

@@ -57,10 +57,13 @@ internal fun BrowserMediaPackageDialog(
     onDismiss: () -> Unit,
     onConfirm: (List<BrowserMediaPackagePolicy.Candidate>, BrowserMediaPackagePolicy.Action) -> Unit,
 ) {
+    // Preselect independent items, but only the best quality/source of
+    // each video: never every rendition and duplicate source at once.
+    val preselected = remember(review) {
+        BrowserMediaPackagePolicy.preselectedUrls(review.candidates)
+    }
     var selected by remember(reviewId, selectionRevision) {
-        mutableStateOf<Set<String>>(
-            if (preselectInitialLinks) review.candidates.mapTo(linkedSetOf()) { it.url } else emptySet(),
-        )
+        mutableStateOf<Set<String>>(if (preselectInitialLinks) preselected else emptySet())
     }
     var selectedOnly by remember(reviewId, selectionRevision) { mutableStateOf(false) }
     var nameQuery by remember(reviewId) { mutableStateOf("") }
@@ -152,8 +155,30 @@ internal fun BrowserMediaPackageDialog(
             Icon(icon, contentDescription = null, modifier = Modifier.size(30.dp),
                 tint = MaterialTheme.colorScheme.onSurfaceVariant)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                val qualityLabel = candidate.quality.takeUnless {
+                    it.isBlank() || it == "Qualidade não informada"
+                }
                 Text(
-                    displayName(candidate) ?: "Arquivo detectado",
+                    displayName(candidate) ?: qualityLabel?.let { "Vídeo $it" } ?: "Arquivo detectado",
+                    maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                // Quality, format and host tell duplicate renditions apart;
+                // the file name alone often cannot.
+                val formatLabel = when (candidate.format) {
+                    "hls" -> "HLS"
+                    "dash" -> "DASH"
+                    "video" -> "Vídeo"
+                    "audio" -> "Áudio"
+                    "subtitle" -> "Legenda"
+                    else -> "Arquivo"
+                }
+                val host = runCatching { java.net.URI(candidate.url).host }.getOrNull()
+                Text(
+                    listOfNotNull(
+                        qualityLabel, formatLabel, host,
+                        "áudio separado".takeIf { candidate.separateAudio },
+                    ).joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 Text(
@@ -242,6 +267,14 @@ internal fun BrowserMediaPackageDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                                 Text("${review.candidates.size} itens compatíveis", style = MaterialTheme.typography.bodySmall)
+                                if (preselectInitialLinks && preselected.size < review.candidates.size) {
+                                    Text(
+                                        "Pré-selecionamos a melhor qualidade de cada vídeo. " +
+                                            "As outras qualidades e fontes continuam na lista para marcar se quiser.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
                                 if (exactExistingLinks.isNotEmpty() || existingLookupLimited) {
                                     val explanation = if (existingLookupLimited)
                                         "A consulta local é limitada aos primeiros ${BrowserPackageDuplicateAdvisory.MAX_LINKS} links."

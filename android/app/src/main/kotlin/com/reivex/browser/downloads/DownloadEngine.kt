@@ -387,6 +387,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 target.open().use { it.setLength(0); it.sync() }
                 item=store.mutate(id) {
                     it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1).put("restart",false).remove("validator")
+                    it.remove("weakEtag"); it.remove("lastModified")
                     it.remove(ADAPTIVE_OUTPUT_FORMAT)
                     it.remove(METALINK_RECHECK_PREFIX)
                     it.remove("serverHash"); it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
@@ -446,14 +447,24 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 advanced.enabled(AdvancedDownloadFlag.ADAPTIVE_HTTP_CONNECTIONS)
             val connections = effectiveAdaptiveConnections(configuredConnections,
                 item.json.optInt(DOWNLOAD_ADAPTIVE_CONNECTION_CAP), adaptiveConnections, connectionOverride)
-            val validator=item.json.optString("validator").takeIf {
-                !deferredExplicitRestart && !recheckMirror && it.isNotBlank()
-            }
+            val storedIdentity = if (deferredExplicitRestart || recheckMirror) DownloadResumeIdentity()
+                else storedDownloadResumeIdentity(
+                    item.json.optString("validator"),
+                    item.json.optString("weakEtag"),
+                    item.json.optString("lastModified"),
+                )
+            val validator = storedIdentity.ifRangeValidator
             val externalHandoff = !ordinaryOnly && !browserProfileBound && item.json.optBoolean(EXTERNAL_HTTP_HANDOFF)
             val streamOutput=preferredStreamOutputFormat(item.json.optString(DOWNLOAD_STREAM_OUTPUT_FORMAT))
-            // No validator means the previous prefix must never be appended to.
-            // Keep it on disk until a usable replacement response is confirmed.
-            val replaceUnvalidatedPrefix = resume > 0 && validator == null && !recheckMirror && !hls && !dash
+            // Without a strong validator the prefix is not discarded up
+            // front: the resume range is requested anyway (weak ETag is
+            // never sent as If-Range) and confirmedDownloadResume checks
+            // the 206, Content-Range, total and any identity evidence
+            // before appending. Only a prefix with no identity evidence
+            // and no known total has nothing to confirm against, so it is
+            // replaced after a usable whole response is confirmed.
+            val replaceUnvalidatedPrefix = resume > 0 && storedIdentity.isEmpty &&
+                item.total <= 0L && !recheckMirror && !hls && !dash
             if(!isDownloading(id)) return
             if ((hls || dash) && DownloadPublicationPolicy.assembledAdaptiveCanBeSaved(
                     item.json.optString(ADAPTIVE_OUTPUT_FORMAT),streamOutput.name,resume,item.bytes,item.total)) {
@@ -490,11 +501,14 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if (replacePriorPrefix) resume = 0
             val externalFirstGet = keepInitialExternalResponse(resume, item.json.optBoolean(DOWNLOAD_EXTERNAL_INITIAL_GET))
             var keepInitialResponse = replacePriorPrefix || externalFirstGet
-            suspend fun openDirect(start: Long, forceWhole: Boolean): DownloadHttpResponse {
+            suspend fun openDirect(
+                start: Long, forceWhole: Boolean, omitValidator: Boolean = false,
+            ): DownloadHttpResponse {
                 val useInitialRange = !forceWhole && preferNewDownloadRange(start,connections,item.json.optBoolean("parallelDisabled"))
-                externalTrace?.opening(forceWhole, useInitialRange || (start > 0L && !validator.isNullOrBlank()),
+                externalTrace?.opening(forceWhole, useInitialRange || (!forceWhole && start > 0L),
                     useOkHttp, transferProxy != null)
-                return DownloadHttp.connectTransfer(sourceUrl,requestHeaders,start,if (forceWhole) null else validator,
+                return DownloadHttp.connectTransfer(sourceUrl,requestHeaders,start,
+                    if (forceWhole || omitValidator) null else validator,
                     end=mirrorRangeEnd.takeUnless { forceWhole },
                     preferInitialRange=!externalHandoff && useInitialRange,
                     closeAfterResponse=true,
@@ -532,6 +546,40 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 connection = attempt.connection
                 code = attempt.connection.responseCode
             }
+            var tried403Fallback = false
+            if (code == 403 && !webDavTransfer) {
+                val refusedHadInitialRange = resume == 0L && !keepInitialResponse &&
+                    !externalHandoff &&
+                    preferNewDownloadRange(resume,connections,item.json.optBoolean("parallelDisabled"))
+                val fallback = DownloadHttp.download403Fallback(
+                    resumeOffset = resume,
+                    refusedRequestHadRange = resume > 0L || refusedHadInitialRange,
+                    refusedRequestHadIfRange = resume > 0L && validator != null,
+                    externalHandoff = externalHandoff || externalFirstGet,
+                    webDav = webDavTransfer,
+                    mirrorManaged = pieces != null || mirrorRangeEnd != null,
+                )
+                if (fallback != DownloadHttp.Download403Fallback.NONE && isDownloading(id)) {
+                    // One different shape only: plain GET for a fresh item
+                    // whose initial range was refused, or the same resume
+                    // range without If-Range. The saved prefix stays on
+                    // disk either way until a usable response is confirmed.
+                    attempt.close()
+                    httpResponse = null
+                    connection = null
+                    tried403Fallback = true
+                    attempt = when (fallback) {
+                        DownloadHttp.Download403Fallback.WHOLE_GET -> {
+                            keepInitialResponse = true
+                            openDirect(0L, forceWhole = true)
+                        }
+                        else -> openDirect(resume, forceWhole = false, omitValidator = true)
+                    }
+                    httpResponse = attempt
+                    connection = attempt.connection
+                    code = attempt.connection.responseCode
+                }
+            }
             externalTrace?.received(code, connection)
             val actualHost=connection.url.host.orEmpty().take(255)
             responseHosts?.add(actualHost)
@@ -545,8 +593,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if(webDavTransfer && code in setOf(401, 403, 404, 410))
                 throw PermanentFailure("O servidor recusou o arquivo WebDAV (HTTP $code). Revise o arquivo novamente em Ferramentas → WebDAV.", code)
             if(code==401) throw PermanentFailure("O servidor solicitou autenticação (HTTP 401). Abra novamente o vídeo no navegador e capture o link.",code)
-            if(code==403) throw PermanentFailure("O servidor recusou o download (HTTP 403). Capture novamente o vídeo no navegador; a sessão ou as regras do servidor podem impedir esta transferência.",code)
-            if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado",code)
+            if(code==403) throw PermanentFailure(
+                if (tried403Fallback)
+                    "O servidor recusou o download (HTTP 403), mesmo com outra forma de pedido. A parte já baixada foi preservada: toque em Retomar para tentar novamente ou em Atualizar link se a sessão tiver expirado."
+                else
+                    "O servidor recusou o download (HTTP 403). A parte já baixada foi preservada: toque em Retomar para tentar novamente ou capture/atualize o link se a sessão tiver expirado.",
+                code)
+            if(code==404 || code==410) throw PermanentFailure("Arquivo não encontrado ou link expirado (HTTP $code). Atualize o link para continuar; a parte já baixada foi preservada.",code)
             if (code == 416) {
                 if (replacePriorPrefix || mobileGuard != null)
                     throw IOException("O servidor ainda não oferece uma resposta completa.")
@@ -559,11 +612,13 @@ class DownloadEngine internal constructor(private val context: Context, private 
             if (replacePriorPrefix && code != 200)
                 throw IOException("O servidor não confirmou uma resposta completa para substituir o arquivo parcial.")
             if(connection.getHeaderField("Content-Encoding")?.let { it!="identity" }==true) throw PermanentFailure("O servidor enviou uma representação comprimida incompatível com a retomada")
-            val range=DownloadHttp.range(connection.getHeaderField("Content-Range"))
+            val range=DownloadHttp.rangeOrUnknownTotal(connection.getHeaderField("Content-Range"))
             val headerMime = connection.contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
             val directBodyGuard = mobileGuard?.takeUnless { headerMime.contains("mpegurl") || headerMime.contains("dash+xml") }
             val verifiedMobileSize = directBodyGuard?.let {
-                verifiedMobileResponseSize(code, connection.getHeaderField("Content-Length"), range,
+                // An unknown complete length verifies no size for the cap.
+                verifiedMobileResponseSize(code, connection.getHeaderField("Content-Length"),
+                    range?.takeIf { it.total > 0L },
                     resume, connection.getHeaderField("Transfer-Encoding"))
             }
             directBodyGuard?.check(verifiedMobileSize, immediately = true)
@@ -581,20 +636,30 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão da parte salva; reiniciando com segurança")
             }
-            if(code==206 && (range==null || range.start!=resume)) throw PermanentFailure("O servidor retornou uma faixa de bytes inválida")
+            if(code==206 && (range==null || range.start!=resume ||
+                (range.total<=0L && resume==0L))) throw PermanentFailure("O servidor retornou uma faixa de bytes inválida")
             if(resume>0 && code==200) {
                 restart(id,target,progressiveSession); resume=0
                 item=store.get(id) ?: return
             }
             val responseETag = connection.getHeaderField("ETag")
-            val newValidator=responseETag?.takeUnless { it.startsWith("W/") }
-                ?: connection.getHeaderField("Last-Modified")
+            val responseIdentity = downloadResumeIdentity(
+                responseETag, connection.getHeaderField("Last-Modified"))
+            // Empty when the server gave no If-Range validator; the range
+            // planner and checkpoint checks treat empty as "not strong".
+            val newValidator = responseIdentity.ifRangeValidator ?: ""
             val length=connection.getHeaderFieldLong("Content-Length",-1)
             if(range!=null && length>=0 && length!=range.end-range.start+1) throw PermanentFailure("O tamanho e a faixa retornados pelo servidor não conferem")
             val responseEnd=range?.end?.plus(1)
-            val total=range?.total ?: length.takeIf { it >= 0L } ?: pieces?.size ?: -1L
+            // A 206 with unknown complete length ("bytes a-b/*") keeps the
+            // stored total as the size anchor; identity is checked below.
+            val total=range?.total?.takeIf { it > 0L }
+                ?: item.total.takeIf { resume > 0L && code == 206 && it > 0L }
+                ?: if (code == 206) -1L
+                else length.takeIf { it >= 0L } ?: pieces?.size ?: -1L
             if(resume>0 && code==206 && !recheckMirror && !confirmedDownloadResume(
-                    resume,code,validator,newValidator,item.total,total,
+                    resume,code,storedIdentity,responseIdentity,item.total,
+                    range?.total ?: total,range?.start,range?.end,length,
                 )) {
                 restart(id,target,progressiveSession)
                 throw IOException("O servidor não confirmou a versão e o tamanho do arquivo salvo; reiniciando com segurança")
@@ -702,7 +767,11 @@ class DownloadEngine internal constructor(private val context: Context, private 
                         }
                     }
                 }
-                it.put("total",total).put("validator",newValidator ?: "")
+                it.put("total",total).put("validator",newValidator)
+                if (responseIdentity.weakEtag != null) it.put("weakEtag",responseIdentity.weakEtag)
+                else it.remove("weakEtag")
+                if (responseIdentity.lastModified != null) it.put("lastModified",responseIdentity.lastModified)
+                else it.remove("lastModified")
                 if(contentType.startsWith("video/")) it.put("mime",contentType)
                 if(resume==0L) { it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType"); it.put("hlsIndex",0); it.remove("hlsFingerprint") }
                 if (responseResourceFingerprint != null) {
@@ -816,6 +885,28 @@ class DownloadEngine internal constructor(private val context: Context, private 
                 catch(refused: RestrictedDownloadRedirect) { throw refused }
                 catch(proxyError: DownloadProxyFailure) { throw proxyError }
                 catch(refused: DownloadRanges.Refused) {
+                    if (refused.status == 403 && !webDavTransfer && pieces == null) {
+                        // A CDN may refuse parallel ranges while serving a
+                        // single connection. Fall back once (parallel stays
+                        // disabled for this item) instead of failing the
+                        // whole download; the single-connection attempt then
+                        // applies its own one-shape 403 fallback, and only a
+                        // repeated 403 there becomes permanent.
+                        val checkpoint = store.get(id)?.takeIf { it.state == "DOWNLOADING" } ?: return
+                        val keep = checkpoint.total == total &&
+                            RangeFallbackCheckpoint.canKeep(checkpoint.bytes,total,
+                                checkpoint.json.optString("validator"),newValidator)
+                        if (!keep && !SparseHttpCheckpoint.canKeep(checkpoint.json))
+                            restart(id,target,progressiveSession)
+                        store.mutate(id) {
+                            it.put("parallelDisabled",true)
+                            if (keep) it.put("rangeFallbackResource", DownloadStore.digest(
+                                ResolvedDownloadResource.key(sourceUrl, knownResource).toByteArray(),
+                            ))
+                        }
+                        store.get(id)?.let { progressiveSession?.reset(it.generation) }
+                        throw IOException("O servidor recusou as faixas paralelas (HTTP 403); retomando com uma conexão")
+                    }
                     val hint = if (webDavTransfer) "Revise o arquivo em Ferramentas → WebDAV." else "Confira o link e a sessão."
                     throw PermanentFailure("O servidor recusou o download (HTTP ${refused.status}). $hint", refused.status)
                 }
@@ -1161,7 +1252,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
                             .put(DOWNLOAD_LAST_DNS_STAGE, downloadDnsStage(error))
                             .put("message", if (preservePrefix) "A parte salva será conferida antes de tentar o próximo espelho."
                                 else "A próxima fonte confirmada será tentada desde o início.")
-                        listOf("validator", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost",
+                        listOf("validator", "weakEtag", "lastModified", "serverHash", "serverHashType", "rangeFallbackResource", "effectiveHost",
                             DOWNLOAD_ADAPTIVE_CONNECTION_CAP, "progressiveRanges", SPARSE_HTTP_CHECKPOINT)
                             .forEach(it::remove)
                     }
@@ -1266,7 +1357,7 @@ class DownloadEngine internal constructor(private val context: Context, private 
         val item = store.mutate(id) {
             it.put("generation",it.optLong("generation")+1).put("bytes",0).put("total",-1)
             if (clearExplicitRestart) it.put("restart", false)
-            it.remove("validator"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
+            it.remove("validator"); it.remove("weakEtag"); it.remove("lastModified"); it.remove(ADAPTIVE_OUTPUT_FORMAT); it.remove("rangeFallbackResource"); it.remove("serverHash"); it.remove("serverHashType")
             it.remove(METALINK_RECHECK_PREFIX)
             it.put("hlsIndex",0); it.remove("hlsFingerprint"); it.remove("progressiveRanges"); it.remove(SPARSE_HTTP_CHECKPOINT); it.put("episodeCommittedBytes",0)
             if(it.has("playerCapture"))it.put("captureApproved",false).put("captureProbeStage",0)
