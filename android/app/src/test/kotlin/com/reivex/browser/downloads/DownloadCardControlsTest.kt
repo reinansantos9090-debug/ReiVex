@@ -55,4 +55,16 @@ class DownloadCardControlsTest {
         assertEquals(DownloadCardProgress.Hidden, downloadCardProgress("WAITING", 45))
         assertEquals(DownloadCardProgress.Hidden, downloadCardProgress("COMPLETE", 100))
     }
+
+    @Test
+    fun `eta label never promises time without a known total`() {
+        assertEquals("Tempo restante: \u2248 02:00",
+            downloadEtaLabel("DOWNLOADING", "02:00", hasKnownTotal = true, showEta = true))
+        assertEquals("Tempo restante: indispon\u00edvel (tamanho total desconhecido)",
+            downloadEtaLabel("DOWNLOADING", null, hasKnownTotal = false, showEta = true))
+        assertNull(downloadEtaLabel("DOWNLOADING", null, hasKnownTotal = true, showEta = true))
+        assertNull(downloadEtaLabel("PAUSED", null, hasKnownTotal = false, showEta = true))
+        assertNull(downloadEtaLabel("COMPLETE", null, hasKnownTotal = false, showEta = true))
+        assertNull(downloadEtaLabel("DOWNLOADING", "02:00", hasKnownTotal = true, showEta = false))
+    }
 }

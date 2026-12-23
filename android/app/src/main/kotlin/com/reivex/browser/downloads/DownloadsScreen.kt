@@ -395,7 +395,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     val selectedCustomCategory = customCategories.firstOrNull { "custom:" + it.id == categoryName }
     val chosenCategoryLabel = selectedCustomCategory?.title ?: category?.label
     var showCategoryMenu by remember { mutableStateOf(false) }
-    var showSearch by rememberSaveable { mutableStateOf(false) }
     var nameQuery by rememberSaveable { mutableStateOf("") }
     var includeCancelled by rememberSaveable { mutableStateOf(false) }
     var selectedAgeName by rememberSaveable { mutableStateOf(DownloadAgeFilter.ANY.name) }
@@ -419,6 +418,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     var duplicateRecord by remember(isActive) { mutableStateOf<DownloadItem?>(null) }
     var duplicating by remember { mutableStateOf(false) }
     var removeRecord by remember { mutableStateOf<DownloadItem?>(null) }
+    var cancelTarget by remember { mutableStateOf<DownloadItem?>(null) }
     var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }
     var recordUndoBusy by remember { mutableStateOf(false) }
     var subtitleTarget by remember { mutableStateOf<DownloadItem?>(null) }
@@ -434,9 +434,9 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     var exportingHistory by remember { mutableStateOf(false) }
     SideEffect {
         onQueueDrainCloseEligible?.invoke(isActive && initialized && initialUrl.isBlank() && initialCandidates.isEmpty() &&
-            !add && !busy && !sourcePicker && !queueMenu && !showSearch && !showScheduleCenter && !showQueueCenter &&
+            !add && !busy && !sourcePicker && !queueMenu && nameQuery.isBlank() && !showScheduleCenter && !showQueueCenter &&
             !showCustomHistoryPeriod && !showStatusMenu && !showCategoryMenu && !showAgeMenu && !exportingHistory &&
-            exportSelection == null && edit == null && removeRecord == null && duplicateRecord == null && !recordUndoBusy &&
+            exportSelection == null && edit == null && removeRecord == null && cancelTarget == null && duplicateRecord == null && !recordUndoBusy &&
             subtitleTarget == null && archiveTarget == null && speedChartTarget == null && segmentDetailsTarget == null &&
             rateTarget == null && priorityTarget == null && connectionTarget == null)
     }
@@ -601,6 +601,18 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
         }
     }
     val summary = remember(items) { summarizeDownloads(items) }
+    cancelTarget?.let { item ->
+        VexAlertDialog(
+            onDismissRequest = { cancelTarget = null },
+            title = { Text("Cancelar download?") },
+            text = { Text("\u201c${item.name}\u201d será cancelado.") },
+            confirmButton = { TextButton(onClick = {
+                cancelTarget = null
+                action(item, "cancel")
+            }) { Text("Cancelar download") } },
+            dismissButton = { TextButton(onClick = { cancelTarget = null }) { Text("Voltar") } },
+        )
+    }
     if (removeRecord != null) VexAlertDialog(
         onDismissRequest = { removeRecord = null },
         title = { Text("Remover do histórico?") },
@@ -1021,19 +1033,8 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                     )
                     if (groupMenu) DownloadListMenuHeading("Lista")
                     DropdownMenuItem(
-                        text = { Text(if (showSearch) "Fechar busca" else "Buscar por nome") },
-                        leadingIcon = { Icon(Icons.Filled.Search, null) },
-                        onClick = { queueMenu = false; showSearch = !showSearch; if (!showSearch) nameQuery = "" },
-                    )
-                    DropdownMenuItem(
                         text = { Text(if (includeCancelled) "Ocultar cancelados" else "Mostrar cancelados") },
                         onClick = { queueMenu = false; includeCancelled = !includeCancelled; if (includeCancelled) selectedTab = 0 },
-                    )
-                    if (showCategoryFilter) DropdownMenuItem(
-                        text = { Text(chosenCategoryLabel?.let { "Categorias: $it" } ?: "Categorias") },
-                        leadingIcon = { Icon(Icons.Filled.Folder, null) },
-                        trailingIcon = { Icon(Icons.Filled.ArrowDropDown, null) },
-                        onClick = { queueMenu = false; showCategoryMenu = true },
                     )
                     if (groupMenu) onOpenSettings?.let { open ->
                         DownloadListMenuHeading("Preferências")
@@ -1049,25 +1050,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                    }
-                }
-                DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
-                    DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
-                        trailingIcon = { if (chosenCategoryLabel == null) Icon(Icons.Filled.Check, "Selecionada") },
-                        onClick = { categoryName = ""; showCategoryMenu = false })
-                    DownloadCategory.entries.forEach { entry ->
-                        DropdownMenuItem(text = { Text(entry.label) },
-                            trailingIcon = { if (category == entry) Icon(Icons.Filled.Check, "Selecionada") },
-                            onClick = { categoryName = entry.name; showCategoryMenu = false })
-                    }
-                    if (customCategories.isNotEmpty()) {
-                        HorizontalDivider()
-                        customCategories.forEach { entry ->
-                            DropdownMenuItem(text = { Text(entry.title) },
-                                leadingIcon = { Icon(entry.icon.glyph, contentDescription = null) },
-                                trailingIcon = { if (selectedCustomCategory?.id == entry.id) Icon(Icons.Filled.Check, "Selecionada") },
-                                onClick = { categoryName = "custom:" + entry.id; showCategoryMenu = false })
-                        }
                     }
                 }
             }
@@ -1112,6 +1094,32 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         }
                     }
                 }
+                if (showCategoryFilter) Box {
+                    TextButton(onClick = { showCategoryMenu = true }) {
+                        Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Text(chosenCategoryLabel?.let { "Categorias: $it" } ?: "Categorias")
+                        Icon(Icons.Filled.ArrowDropDown, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                DropdownMenu(expanded = showCategoryMenu && showCategoryFilter, onDismissRequest = { showCategoryMenu = false }) {
+                    DropdownMenuItem(text = { Text("Todas as categorias") }, leadingIcon = { Icon(Icons.Rounded.Category, contentDescription = null) },
+                        trailingIcon = { if (chosenCategoryLabel == null) Icon(Icons.Filled.Check, "Selecionada") },
+                        onClick = { categoryName = ""; showCategoryMenu = false })
+                    DownloadCategory.entries.forEach { entry ->
+                        DropdownMenuItem(text = { Text(entry.label) },
+                            trailingIcon = { if (category == entry) Icon(Icons.Filled.Check, "Selecionada") },
+                            onClick = { categoryName = entry.name; showCategoryMenu = false })
+                    }
+                    if (customCategories.isNotEmpty()) {
+                        HorizontalDivider()
+                        customCategories.forEach { entry ->
+                            DropdownMenuItem(text = { Text(entry.title) },
+                                leadingIcon = { Icon(entry.icon.glyph, contentDescription = null) },
+                                trailingIcon = { if (selectedCustomCategory?.id == entry.id) Icon(Icons.Filled.Check, "Selecionada") },
+                                onClick = { categoryName = "custom:" + entry.id; showCategoryMenu = false })
+                        }
+                    }
+                }
+                }
                 if (showAgeFilter) Box {
                     TextButton(onClick = { showAgeMenu = true }) {
                         Text(if (selectedAgeFilter == DownloadAgeFilter.CUSTOM && customFrom != null && customTo != null)
@@ -1139,7 +1147,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        if (showSearch) OutlinedTextField(
+        OutlinedTextField(
             value = nameQuery, onValueChange = { nameQuery = it.take(200) },
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
             label = { Text("Buscar pelo nome") }, singleLine = true,
@@ -1304,7 +1312,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                         DropdownMenuItem(text = { Text("Limite de velocidade deste download") }, leadingIcon = { Icon(Icons.Rounded.Speed, contentDescription = null) },
                                             onClick = { menu = false; rateTarget = item })
                                     }
-                                    if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;action(item,"cancel")})
+                                    if(item.state !in setOf("SAVING", "COMPLETE", "CANCELLED")) DropdownMenuItem(text={Text("Cancelar")},leadingIcon={Icon(Icons.Filled.Close,null)},onClick={menu=false;cancelTarget=item})
                                     if (item.state == "COMPLETE") {
                                         DropdownMenuItem(text = { Text("Compartilhar arquivo") }, leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) }, onClick = { menu = false; useCompletedFile(item, true) })
                                         if (canPreviewArchive(item)) DropdownMenuItem(
@@ -1432,7 +1440,8 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                             Text("Prioridade: ${priority.label}", style = MaterialTheme.typography.bodySmall)
                         if (item.json.optBoolean(DOWNLOAD_PREFER_NEXT) && state in DownloadState.pending)
                             Text("Preferência assim que a fila permitir", style = MaterialTheme.typography.bodySmall)
-                        if (eta != null && showEta) Text("Tempo restante: ≈ $eta", style = MaterialTheme.typography.bodySmall,
+                        val etaLabel = downloadEtaLabel(state, eta, etaTotal != null, showEta)
+                        if (etaLabel != null) Text(etaLabel, style = MaterialTheme.typography.bodySmall,
                             color = rowPalette.info)
                         if (state == "COMPLETE") {
                             val fallback=item.json.optString("streamOutputFallback")
@@ -1446,6 +1455,13 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         if (reason.isNotBlank() && reason != stateLabel) {
                             Text(reason, style = MaterialTheme.typography.bodyMedium,
                                 color = rowPalette.info, maxLines = 2)
+                        }
+                        if (state !in setOf("SAVING", "COMPLETE", "CANCELLED")) {
+                            TextButton(onClick = { cancelTarget = item }) {
+                                Icon(Icons.Filled.Close, contentDescription = null,
+                                    modifier = Modifier.size(18.dp))
+                                Text("Cancelar")
+                            }
                         }
                     }
                 }
