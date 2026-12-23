@@ -5130,9 +5130,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         ?: return@confirm
                     // Snapshot only lightweight references on Main. Names and player
                     // evidence are prepared in bounded chunks on a worker dispatcher.
-                    val headers = transferAgent(request.webView.settings.userAgentString).orEmpty()
-                        .takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
-                        ?.let { mapOf("User-Agent" to it) }.orEmpty()
+                    val packageUserAgent = transferAgent(request.webView.settings.userAgentString)
                     submitting = true
                     scope.launch(Dispatchers.Main.immediate) {
                         var group: DownloadQueueGroup? = null
@@ -5180,7 +5178,17 @@ class DownloadBrowserActivity: ComponentActivity() {
                                     try {
                                         downloadStore.enqueue(
                                             url = choice.downloadUrl, name = input.filename, destination = destination,
-                                            expectedHash = "", hashType = "SHA-256", headers = headers,
+                                            expectedHash = "", hashType = "SHA-256",
+                                            // Same header shape as the single-tap offer:
+                                            // page Referer + headers observed for this
+                                            // exact URL. User-Agent alone left hotlink-
+                                            // gated CDNs refusing the first HLS segment.
+                                            headers = BrowserMediaPackagePolicy.enqueueHeaders(
+                                                packageUserAgent, item.page,
+                                                mediaRequests[mediaRequestKey(item.url)]
+                                                    ?.takeIf { android.os.SystemClock.elapsedRealtime() - it.first < 120000 }
+                                                    ?.second.orEmpty(),
+                                            ),
                                             automaticName = true,
                                             playerCapture = input.evidence?.let { org.json.JSONObject(it) },
                                             hlsHint = item.format == "hls", detectedSize = item.knownBytes,
@@ -5188,6 +5196,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             recordQueueActivity = false,
                                             sessionWorkspaceId = request.profile,
                                             hlsPreferredVariantUrl = choice.preferredVariantUrl,
+                                            hlsMasterUrl = choice.hlsMasterUrlForJob,
                                             beforePackageInsert = {
                                                 withContext(Dispatchers.Main.immediate) {
                                                     if (!requestStillCurrent()) throw BrowserMediaPackageContextChanged()

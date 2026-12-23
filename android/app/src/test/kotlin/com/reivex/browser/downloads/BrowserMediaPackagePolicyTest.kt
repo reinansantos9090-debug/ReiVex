@@ -274,4 +274,31 @@ class BrowserMediaPackagePolicyTest {
             BrowserMediaPackagePolicy.Action.DOWNLOAD_NOW, 1, false,
         ))
     }
+
+    @Test fun packageEnqueueHeadersMirrorSingleTapOffer() {
+        // Package items used to carry User-Agent only: no Referer, no
+        // observed player headers, so hotlink-gated CDNs refused the
+        // first HLS segment at 0 bytes.
+        val headers = BrowserMediaPackagePolicy.enqueueHeaders(
+            userAgent = "PlayerUA",
+            page = "https://site.example/watch/ep11",
+            observed = mapOf(
+                "origin" to "https://site.example",
+                "referer" to "https://site.example/watch/ep11",
+                "Cookie" to "session=secret",
+                "X-Playback-Id" to "abc",
+                "Bad Header" to "x",
+            ),
+        )
+        assertEquals("PlayerUA", headers["User-Agent"])
+        assertEquals("https://site.example/watch/ep11", headers["Referer"])
+        assertEquals("https://site.example", headers["Origin"])
+        assertEquals("abc", headers["X-Playback-Id"])
+        assertFalse(headers.containsKey("Cookie"))
+        assertFalse(headers.containsKey("Bad Header"))
+        // Without observed headers the page Referer still goes.
+        val bare = BrowserMediaPackagePolicy.enqueueHeaders(
+            "PlayerUA", "https://site.example/watch/ep11", emptyMap())
+        assertEquals("https://site.example/watch/ep11", bare["Referer"])
+    }
 }

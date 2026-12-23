@@ -23,19 +23,32 @@ class DownloadTsSegmentIntegrityTest {
         guard.finishSegment()
     }
 
-    @Test fun rejectsMissingTransportPackets() {
+    @Test fun toleratesContinuityJumpsDuplicatesAndTei() {
+        // Real HLS segmenters reset/skip continuity counters and mark
+        // damaged packets with TEI; players conceal both, so the guard
+        // resyncs instead of refusing valid TS bytes.
         val guard=DownloadTsSegmentIntegrity()
-        val first=packet(0)
-        guard.accept(first,0,first.size)
+        guard.accept(packet(0),0,188)
         guard.finishSegment()
         val skipped=packet(2)
-        assertThrows(IOException::class.java) {
-            guard.accept(skipped,0,skipped.size)
-        }
+        guard.accept(skipped,0,skipped.size)
+        guard.accept(skipped,0,skipped.size) // duplicate counter
+        val tei=packet(3).apply { this[1]=0x81.toByte() }
+        guard.accept(tei,0,tei.size)
+        guard.finishSegment()
+    }
+
+    @Test fun byteRangeMayEndMidPacket() {
+        val guard=DownloadTsSegmentIntegrity()
+        val bytes=packet(0)+packet(1)
+        guard.accept(bytes,0,200)
+        guard.finishSegment(allowPartialPacket=true)
+        guard.accept(bytes,200,bytes.size-200)
+        guard.finishSegment(allowPartialPacket=true)
     }
 
     @Test fun rejectsCorruptOrTruncatedSegments() {
-        val malformed=packet(0).apply { this[1]=0x81.toByte() }
+        val malformed=packet(0).apply { this[3]=0xd0.toByte() } // scrambled, no payload control
         val guard=DownloadTsSegmentIntegrity()
         assertThrows(IOException::class.java) {
             guard.accept(malformed,0,malformed.size)

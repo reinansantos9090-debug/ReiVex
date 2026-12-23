@@ -30,6 +30,11 @@ internal class AdaptiveStreamFetcher(
         manifestUrl: String? = null,
         // Human label for error messages, e.g. "um segmento HLS".
         resourceLabel: String = "a transmissão adaptativa",
+        // Media segment/init body: classify the first bytes so an HTML/JSON
+        // block page served with HTTP 200 is named instead of staged as
+        // media, and a gzip body is decompressed. Playlists, keys and
+        // subtitles keep their own handling and never set this.
+        mediaBody: Boolean = false,
     ): String {
         assembly.checkActive()
         if (sensitiveResource) DownloadHttp.validateSensitiveResourceUrl(manifestUrl ?: origin, url)
@@ -50,9 +55,12 @@ internal class AdaptiveStreamFetcher(
                     throw IOException("Faixa adaptativa incorreta")
             }
             val counted = BoundedAdaptiveWireBody(connection.inputStream, span?.length)
-            val body = if (decrypt == null) counted else javax.crypto.CipherInputStream(counted, decrypt)
+            val decrypted = if (decrypt == null) counted else javax.crypto.CipherInputStream(counted, decrypt)
+            val body = if (mediaBody) sniffHlsSegmentStream(decrypted, expectTs = false) else decrypted
             body.use { assembly.copyPart(it, output, limit, pacer, beforeMediaBody) }
             val wireBytes = counted.received
+            if (wireBytes <= 0L)
+                throw IOException("O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)")
             if (connection.contentLengthLong >= 0 && connection.contentLengthLong != wireBytes ||
                 span != null && wireBytes != span.length)
                 throw IOException("Parte adaptativa incompleta")

@@ -217,4 +217,36 @@ internal object BrowserMediaPackagePolicy {
     fun isCurrent(review: Review, page: String, profile: String, expectedProfile: String,
         epoch: Int, expectedEpoch: Int, resumed: Boolean, privateMode: Boolean): Boolean =
         resumed && !privateMode && page == review.page && profile == expectedProfile && epoch == expectedEpoch
+
+    /**
+     * Headers for one package item, mirroring the single-tap offer: the
+     * page as Referer plus the headers actually observed for this exact
+     * URL. The package used to enqueue User-Agent only, so a hotlink-gated
+     * CDN served the playlist (signed URL) but refused the first segment
+     * at 0 bytes — the same episode downloaded fine by individual tap.
+     * Cookies are never copied here; the profile jar scopes them per URL.
+     */
+    fun enqueueHeaders(
+        userAgent: String?,
+        page: String,
+        observed: Map<String, String>,
+    ): Map<String, String> {
+        val headers = LinkedHashMap<String, String>()
+        userAgent?.takeIf { it.length in 1..4096 && it.none(Char::isISOControl) }
+            ?.let { headers["User-Agent"] = it }
+        page.takeIf { it.isNotBlank() && it.length <= 4096 && it.none(Char::isISOControl) }
+            ?.let { headers["Referer"] = it }
+        for ((key, value) in observed) {
+            if (key.equals("Cookie", true)) continue
+            if (key.length !in 1..64 || !key.all { it.isLetterOrDigit() || it == '-' }) continue
+            if (value.length > 16384 || value.any { it == '\r' || it == '\n' }) continue
+            val canonical = when (key.lowercase()) {
+                "origin" -> "Origin"; "referer" -> "Referer"
+                "user-agent" -> "User-Agent"; "authorization" -> "Authorization"
+                else -> key
+            }
+            headers[canonical] = value
+        }
+        return headers
+    }
 }

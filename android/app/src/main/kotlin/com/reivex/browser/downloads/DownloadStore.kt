@@ -393,6 +393,10 @@ class DownloadStore internal constructor(context: Context, private val secretCod
         // Variant chosen in the selector when [url] is its HLS master with
         // separate audio. Stored only in the encrypted payload (signed URL).
         hlsPreferredVariantUrl: String? = null,
+        // Master playlist this HLS variant came from, when known. Stored
+        // only in the encrypted payload (signed URL); lets a deterministic
+        // segment failure fall back to a lower variant of the same master.
+        hlsMasterUrl: String? = null,
     ): DownloadItem = withContext(Dispatchers.IO) {
         ready()
         val workspaceId = sessionWorkspaceId ?: DEFAULT_BROWSER_PROFILE_ID
@@ -412,6 +416,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             require(hlsHint && hlsPreferredVariantUrl.length in 8..16384 &&
                 hlsPreferredVariantUrl != url) { "A qualidade HLS escolhida não é válida." }
             DownloadHttp.validateUrl(hlsPreferredVariantUrl)
+        }
+        if (hlsMasterUrl != null) {
+            require(hlsHint && hlsMasterUrl.length in 8..16384 &&
+                hlsMasterUrl != url) { "A origem HLS escolhida não é válida." }
+            DownloadHttp.validateUrl(hlsMasterUrl)
         }
         require(initialQueueStart >= 0L) { "Horário de início inválido" }
         require(headers.values.all { it.length<=16384 && it.none { c -> c=='\r' || c=='\n' } }) { "Cabeçalho de autenticação inválido" }
@@ -447,6 +456,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             .put("workspaceId", workspaceId).put("browserProfileBound", browserProfileBound)
         if (externalSessionIsolated && !browserProfileBound) payload.put(DOWNLOAD_EXTERNAL_SESSION_ISOLATED, true)
         hlsPreferredVariantUrl?.let { payload.put("hlsPreferredVariantUrl", it) }
+        hlsMasterUrl?.let { payload.put("hlsMasterUrl", it) }
         if (confirmedSources.isNotEmpty()) payload.put("metalinkSources", org.json.JSONArray(confirmedSources))
         metalinkSources?.pieces?.takeIf { confirmedSources.size > 1 && detectedSize == it.size }
             ?.let { payload.put(METALINK_PIECES, it.toJson()) }
@@ -575,7 +585,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         it.put("secret", secretCodec.encrypt(updatedPayload.toString()))
                         if (existingState != "QUEUED" && deadline <= System.currentTimeMillis()) {
                             it.put("state","QUEUED").put("nextAttempt",0)
-                                .put("attempts",0).put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
+                                .put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("message","").remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                         }
                     }
                 }
@@ -1157,7 +1167,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                         check(!DownloadEngine.isTransferActive(id)) {
                             "Aguarde a transferência anterior encerrar antes de retomar."
                         }
-                        it.put("state", "QUEUED").put("attempts", 0).put("nextAttempt", 0)
+                        it.put("state", "QUEUED").put("attempts", 0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt", 0)
                             .remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     }
                 }
@@ -1201,7 +1211,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
                     }
                     checkServerRetryDeadline(it)
                     it.put("generation",it.optLong("generation")+1).put("restart",true).put("state","QUEUED").put("bytes",0).put("total",-1)
-                        .put("attempts",0).put("nextAttempt",0)
+                        .put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt",0)
                     it.remove(DOWNLOAD_SERVER_RETRY_UNTIL)
                     it.remove("adaptiveStage")
                 }
@@ -1312,7 +1322,7 @@ class DownloadStore internal constructor(context: Context, private val secretCod
             // Keep the domain-only diagnostic aligned with the current sealed source.
             it.put("sourceHost",sourceHost)
             it.put("secret",encrypted).put("signature",newSignature).put("expectedHash",normalized)
-                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("nextAttempt",deadline)
+                .put("hashType",hashType).put("state","QUEUED").put("attempts",0).put("deterministicStreak",0).put("deterministicStreakMark","").put("nextAttempt",deadline)
                 .put(DOWNLOAD_SERVER_RETRY_UNTIL,deadline)
             if (deadline == 0L) it.put("lastHttpStatus",-1)
         }

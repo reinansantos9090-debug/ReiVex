@@ -98,4 +98,45 @@ class DownloadFailureMessageTest {
         assertTrue(blocked.contains("Retomar"))
         assertTrue(blocked.contains("Atualizar link"))
     }
+
+    @Test fun genericTransferFailureShowsTheRealCause() {
+        // The Ranma print: 0/146 partes, generic "interrompido" hid whether
+        // the segment body was empty, invalid MPEG-TS or a redirect loop.
+        val empty = DownloadFailureMessage.pending(
+            IOException("O servidor respondeu sem entregar nenhum dado do segmento HLS (resposta vazia)"),
+            DownloadFailureMessage.Phase.TRANSFER, 4, 0)
+        assertTrue(empty.contains("resposta vazia"))
+        assertTrue(empty.contains("Ainda não recebi dados"))
+        val ts = DownloadFailureMessage.pending(
+            IOException("Pacote MPEG-TS inválido ou erro de transporte"),
+            DownloadFailureMessage.Phase.TRANSFER, 4, 0)
+        assertTrue(ts.contains("MPEG-TS"))
+    }
+
+    @Test fun unknownCauseShowsClassOnlyWithoutLeakingHostOrUrl() {
+        val text = DownloadFailureMessage.pending(
+            IOException("unexpected end of stream on https://seg-cdn.internal/seg1.ts?token=secret"),
+            DownloadFailureMessage.Phase.TRANSFER, 4, 0)
+        assertTrue(text.contains("IOException"))
+        assertFalse(text.contains("seg-cdn.internal"))
+        assertFalse(text.contains("token"))
+    }
+
+    @Test fun genericNoProgressExhaustionNamesCauseAndActions() {
+        val text = DownloadFailureMessage.noProgressExhausted(
+            IOException("Redirecionamentos demais"))
+        assertTrue(text.contains("Redirecionamentos demais"))
+        assertTrue(text.contains("Retomar"))
+        assertTrue(text.contains("Atualizar link"))
+        assertFalse(text.contains("DNS"))
+    }
+
+    @Test fun segmentCauseComesFirstSoTheCardDoesNotTruncateIt() {
+        val text = DownloadFailureMessage.pending(
+            IOException("Segmento HLS 5/146 com conteúdo não reconhecido " +
+                "(sem criptografia declarada)"),
+            DownloadFailureMessage.Phase.TRANSFER, 1, 23_240_000)
+        assertTrue(text.startsWith("Segmento HLS 5/146"))
+        assertTrue(text.contains("nova tentativa"))
+    }
 }
