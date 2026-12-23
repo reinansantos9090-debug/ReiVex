@@ -434,7 +434,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
     var exportingHistory by remember { mutableStateOf(false) }
     SideEffect {
         onQueueDrainCloseEligible?.invoke(isActive && initialized && initialUrl.isBlank() && initialCandidates.isEmpty() &&
-            !add && !busy && !sourcePicker && !queueMenu && !showScheduleCenter && !showQueueCenter &&
+            !add && !busy && !sourcePicker && !queueMenu && nameQuery.isBlank() && !showScheduleCenter && !showQueueCenter &&
             !showCustomHistoryPeriod && !showStatusMenu && !showCategoryMenu && !showAgeMenu && !exportingHistory &&
             exportSelection == null && edit == null && removeRecord == null && cancelTarget == null && duplicateRecord == null && !recordUndoBusy &&
             subtitleTarget == null && archiveTarget == null && speedChartTarget == null && segmentDetailsTarget == null &&
