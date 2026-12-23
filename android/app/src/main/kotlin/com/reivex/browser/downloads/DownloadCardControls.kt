@@ -24,3 +24,15 @@ internal fun downloadCardProgress(state: String, percent: Int?): DownloadCardPro
     state == "DOWNLOADING" || state == "VERIFYING" || state == "SAVING" -> DownloadCardProgress.Indeterminate
     else -> DownloadCardProgress.Hidden
 }
+
+/**
+ * Remaining-time label for the card. Never invents an estimate: without a known
+ * total it says so instead of promising a time that cannot be known.
+ */
+internal fun downloadEtaLabel(state: String, eta: String?, hasKnownTotal: Boolean, showEta: Boolean): String? {
+    if (!showEta) return null
+    if (eta != null) return "Tempo restante: \u2248 $eta"
+    if (state == "DOWNLOADING" && !hasKnownTotal)
+        return "Tempo restante: indispon\u00edvel (tamanho total desconhecido)"
+    return null
+}
