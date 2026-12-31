@@ -4043,7 +4043,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.FORWARD) })
                                 }
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
-                            DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
+                            if (false) DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
                                 menu = false
                                 onOpenOffline(null)
                             })
