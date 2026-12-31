@@ -314,13 +314,13 @@ private fun ReiVexShell(
 ) {
     val videoPip = LocalVideoPip.current
     val videoPresentation = videoPip?.inPip == true || videoPip?.fullscreen == true
-    var savedDestination by rememberSaveable<MutableState<Destination>>(stateSaver = enumNameSaver(Destination.DOWNLOADS)) { mutableStateOf(Destination.DOWNLOADS) }
+    var savedDestination by rememberSaveable(stateSaver = enumNameSaver(Destination.DOWNLOADS)) { mutableStateOf(Destination.DOWNLOADS) }
     val destination = visibleDownloadRoute(savedDestination)
     var openQueueInDownloads by rememberSaveable {
         mutableStateOf(savedDestination == Destination.TRANSFER)
     }
-    var toolParent by rememberSaveable<MutableState<Destination?>>(stateSaver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
-    var settingsParent by rememberSaveable<MutableState<Destination?>>(stateSaver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
+    var toolParent by rememberSaveable(stateSaver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
+    var settingsParent by rememberSaveable(stateSaver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(Unit) {
         if (savedDestination == Destination.TRANSFER) savedDestination = Destination.DOWNLOADS
