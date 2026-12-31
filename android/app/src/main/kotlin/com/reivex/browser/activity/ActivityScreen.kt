@@ -25,8 +25,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.reivex.browser.activity.monitoring.PublicActivityMonitor
-import com.reivex.browser.activity.monitoring.PublicActivityMonitorScreen
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexSectionLabel
@@ -37,7 +35,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class ActivityPage { TIMELINE, EVENT, RECORDING, MONITOR }
+private enum class ActivityPage { TIMELINE, EVENT, RECORDING }
 private data class ActivityLoad(val events: List<ActivityEvent>, val failed: Boolean = false)
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -92,10 +90,6 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
     }
 
     BackHandler(enabled = page != ActivityPage.TIMELINE || busy) { timeline() }
-    if (!downloadsOnly && page == ActivityPage.MONITOR) {
-        PublicActivityMonitorScreen(ActivityKind.GITHUB in enabledKinds, ::timeline)
-        return
-    }
     if (page == ActivityPage.RECORDING) {
         val chosen = pendingKinds?.toSet() ?: enabledKinds.mapTo(mutableSetOf()) { it.name }
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -124,8 +118,6 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                     enabled = !busy,
                     onClick = { execute("Não foi possível salvar a preferência.") {
                         val kinds = ActivityKind.entries.filterTo(mutableSetOf()) { it.name in chosen }
-                        val changed = (ActivityKind.GITHUB in kinds) != (ActivityKind.GITHUB in repository.enabledKinds.value)
-                        if (changed) PublicActivityMonitor.get(context).discardBaselines()
                         check(repository.setRecording(kinds))
                         busy = false
                         timeline()
@@ -182,10 +174,6 @@ fun ActivityScreen(onBack: () -> Unit, downloadsOnly: Boolean = false) {
                         pendingKinds = ArrayList(enabledKinds.map { it.name })
                         message = null
                         page = ActivityPage.RECORDING
-                    })
-                    if (!downloadsOnly) DropdownMenuItem(text = { Text("Acompanhar GitHub público") }, leadingIcon = { Icon(Icons.Rounded.Language, contentDescription = null) }, onClick = {
-                        menuOpen = false
-                        page = ActivityPage.MONITOR
                     })
                     DropdownMenuItem(text = { Text("Limpar histórico") }, leadingIcon = { Icon(Icons.Rounded.DeleteSweep, contentDescription = null) }, enabled = events.isNotEmpty(), onClick = {
                         menuOpen = false

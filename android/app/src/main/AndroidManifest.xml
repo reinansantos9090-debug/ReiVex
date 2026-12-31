@@ -94,12 +94,6 @@
     <service
         android:name="com.reivex.browser.downloads.SmartDownloadLegacyService"
         android:exported="false" />
-    <service
-        android:name=".medialibrary.music.MusicPlaybackService"
-        android:exported="false"
-        android:foregroundServiceType="mediaPlayback">
-      <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
-    </service>
     <!-- Optional launcher tiles are invoked only through Android's protected
          Quick Settings binding permission; add/remove each tile in system UI. -->
     <service
