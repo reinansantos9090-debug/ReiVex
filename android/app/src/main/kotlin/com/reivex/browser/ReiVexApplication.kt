@@ -8,7 +8,6 @@ import com.reivex.browser.downloads.DownloadScheduling
 import com.reivex.browser.downloads.DownloadState
 import com.reivex.browser.downloads.DownloadStore
 import com.reivex.browser.downloads.DownloadSnapshots
-import com.reivex.browser.feeds.FeedRepository
 import com.reivex.browser.overlay.DownloadProgressOverlay
 import com.reivex.browser.torrent.TorrentQueue
 import com.reivex.browser.profiles.BrowserProfileRepository
@@ -41,6 +40,11 @@ class ReiVexApplication : Application() {
             }
         }
         DownloadAdvancedPreferences(this).registerScreenPolicy(this)
+        runCatching {
+            val work = androidx.work.WorkManager.getInstance(this)
+            listOf("reivex-project-releases-periodic", "reivex-public-github-activity",
+                "reivex_feed_periodic_sync").forEach(work::cancelUniqueWork)
+        }
         startup.launch {
             try {
                 val downloads = DownloadStore(this@ReiVexApplication)
@@ -85,13 +89,6 @@ class ReiVexApplication : Application() {
                 throw cancelled
             } catch (error: Exception) {
                 Log.w("ReiVex", "Download history retention scheduling was deferred", error)
-            }
-            try {
-                FeedRepository.get(this@ReiVexApplication).reconcilePeriodicSync()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                Log.w("ReiVex", "Feed schedule recovery was deferred", error)
             }
         }
     }

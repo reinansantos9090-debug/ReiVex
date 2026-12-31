@@ -50,17 +50,16 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     GENERAL("Geral", "Aparência, idioma e player", listOf(
         section("Personalização", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
         section("Exibição", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.PROGRESS_OVERLAY, SettingsTarget.VIDEO_PLAYER),
-        section("Notificações e histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
+        section("Notificações", SettingsTarget.NOTIFICATIONS),
     )),
     DOWNLOADS("Downloads e torrents", "Conexões, filas, rede e automação", listOf(
         section("Fila e conexões", SettingsTarget.QUEUE, SettingsTarget.STATS),
-        section("Rede e limites", SettingsTarget.NETWORK, SettingsTarget.DOWNLOAD_PROXY),
-        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.CUSTOM_CATEGORIES, SettingsTarget.SMART, SettingsTarget.FEEDS,
-            SettingsTarget.LINK_AUTH, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH, SettingsTarget.ADVANCED),
+        section("Rede e limites", SettingsTarget.NETWORK),
+        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.SMART, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
     )),
     BROWSER("Navegador", "Perfis, sites e privacidade", listOf(
-        section("Navegação", SettingsTarget.PROFILES, SettingsTarget.SITE_MANAGER, SettingsTarget.SITE_DISPLAY),
-        section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
+        section("Navegação", SettingsTarget.SITE_DISPLAY),
+        section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST),
     )),
     TOOLS("Ferramentas e rede", "Utilitários e dispositivos", listOf(
         section("Downloads e arquivos", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
@@ -75,7 +74,13 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
 
-internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }
+internal val hiddenSettingsTargets = setOf(SettingsTarget.PASSWORD_GENERATOR, SettingsTarget.FEEDS,
+    SettingsTarget.DEVICES, SettingsTarget.DOWNLOAD_PROXY, SettingsTarget.ADVANCED,
+    SettingsTarget.PROFILES, SettingsTarget.SITE_MANAGER, SettingsTarget.ACTIVITY,
+    SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY,
+    SettingsTarget.SCHEDULE, SettingsTarget.CUSTOM_CATEGORIES, SettingsTarget.LINK_AUTH)
+internal fun findSettingsTargets(query: String): List<SettingsTarget> =
+    SettingsTarget.entries.filter { it !in hiddenSettingsTargets && it.matches(query) }
 
 
 internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =

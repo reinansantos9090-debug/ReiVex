@@ -7,7 +7,6 @@ import com.reivex.browser.portability.TransferPreferencesBackupScreen
 import com.reivex.browser.downloads.TransferLocalStatsScreen
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.downloads.DownloadsActivity
-import com.reivex.browser.feeds.FeedsScreen
 import com.reivex.browser.torrentsearch.TorrentSearchScreen
 import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
@@ -149,7 +148,6 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
     SettingsGroup.GENERAL -> Icons.Outlined.OutlinedSettingsApplications
     SettingsGroup.DOWNLOADS -> Icons.Outlined.OutlinedFileDownload
     SettingsGroup.BROWSER -> Icons.Outlined.OutlinedLanguage
-    SettingsGroup.TOOLS -> Icons.Outlined.OutlinedBuild
     SettingsGroup.STORAGE -> Icons.Outlined.OutlinedFolder
     SettingsGroup.ABOUT -> Icons.Outlined.OutlinedInfo
 }
@@ -253,13 +251,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
             SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_HTTPS_SETTINGS, true))
-            SettingsTarget.ACTIVITY -> onTool(Destination.ACTIVITY)
             SettingsTarget.FAVORITES_BACKUP -> onTool(Destination.BACKUP)
-            SettingsTarget.BATCH -> onTool(Destination.BATCH)
-            SettingsTarget.LINK_CHECK -> onTool(Destination.LINK_CHECK)
-            SettingsTarget.INTEGRITY -> onTool(Destination.INTEGRITY)
-            SettingsTarget.SCHEDULE -> onTool(Destination.SCHEDULED)
-            SettingsTarget.DEVICES -> onTool(Destination.DEVICES)
             else -> { returning = false; previousTarget = null; target = item }
         }
     }
@@ -370,13 +362,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.NOTIFICATIONS -> DownloadOutcomeNotificationSettings(::back)
                     SettingsTarget.SPACE -> StorageSettings(::back)
                     SettingsTarget.CLEANUP -> StorageSettings(::back, cleanupOnly = true)
-                    SettingsTarget.FEEDS -> FeedsScreen(::back) { title, url, _ ->
-                        val intent = if (url.startsWith("magnet:", ignoreCase = true))
-                            Intent(Intent.ACTION_VIEW, Uri.parse(url), context, TorrentActivity::class.java)
-                        else Intent(context, DownloadsActivity::class.java)
-                            .putExtra("downloadUrl", url).putExtra(Intent.EXTRA_TITLE, title.take(180))
-                        context.startActivity(intent)
-                    }
                     SettingsTarget.TORRENT_SEARCH -> TorrentSearchScreen(::back) { magnet ->
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), context, TorrentActivity::class.java))
                     }
@@ -386,16 +371,12 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
                     SettingsTarget.CUSTOM_CATEGORIES -> com.reivex.browser.downloads.DownloadCustomCategorySettings(::back)
                     SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
-                    SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
+                    SettingsTarget.DOWNLOAD_PROXY -> Unit
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
-                    SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
-                        returning = false
-                        previousTarget = SettingsTarget.ADVANCED
-                        target = SettingsTarget.ADS
-                    }
+                    SettingsTarget.ADVANCED -> Unit
                     SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
-                    SettingsTarget.PASSWORD_GENERATOR -> com.reivex.browser.settings.credentials.CredentialsGeneratorScreen(::back)
+                    SettingsTarget.PASSWORD_GENERATOR -> Unit
                     SettingsTarget.ABOUT -> AboutSettings(::back)
                     else -> item.downloadPage()?.let { DownloadSettingsScreen(page = it, onBack = ::back) }
                 }
@@ -890,7 +871,7 @@ private fun AboutSettings(onBack: () -> Unit) {
                     SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
                     SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
                     SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
-                    SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
+                    SettingsMessage("Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
                     SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
                 }
                 AboutPage.CREDITS -> {

@@ -72,10 +72,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.reivex.browser.downloads.DownloadBrowserActivity
-import com.reivex.browser.activity.ActivityScreen
-import com.reivex.browser.archives.RemoteZipPreviewScreen
-import com.reivex.browser.nearby.LocalTransferScreen
-import com.reivex.browser.filehub.peer.NearbyPeerScreen
 import com.reivex.browser.settings.PlatformSettingsScreen
 import com.reivex.browser.settings.ReiVexSettingsStyle
 import com.reivex.browser.downloads.CompletedFilesScreen
@@ -87,10 +83,7 @@ import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.SmartDownloadSuggestion
 import com.reivex.browser.downloads.SmartDownloadNotifications
 import com.reivex.browser.downloads.DownloadBatchScreen
-import com.reivex.browser.downloads.DownloadIntegrityScreen
-import com.reivex.browser.downloads.DownloadLinkCheckScreen
 import com.reivex.browser.portability.BrowserFavoritesBackupScreen
-import com.reivex.browser.downloads.TransferCenterScreen
 import com.reivex.browser.ui.theme.ReiVexApplyLightSystemBars
 import com.reivex.browser.ui.theme.LocalReiVexMainNavigationColors
 import com.reivex.browser.ui.theme.ReiVexComposeTheme
@@ -266,35 +259,32 @@ internal enum class Destination(val label: String, val icon: ImageVector) {
 
 private val retiredRoutes = setOf(Destination.LEGACY, Destination.LEGACY_DASHBOARD,
     Destination.LEGACY_ACTIVITY, Destination.PROJECTS, Destination.GITHUB, Destination.UPDATES,
-    Destination.SEARCH, Destination.CUSTOMIZE)
+    Destination.SEARCH, Destination.CUSTOMIZE, Destination.TOOLS, Destination.MORE,
+    Destination.SCHEDULED, Destination.INTEGRITY, Destination.LINK_CHECK,
+    Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR,
+    Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL,
+    Destination.FTPS_TOOL, Destination.ACTIVITY, Destination.DEVICES, Destination.DEVICE_PEER)
 
 internal fun visibleDownloadRoute(route: Destination): Destination = when {
-    route == Destination.MORE -> Destination.TOOLS
     route in retiredRoutes || route == Destination.HOME || route == Destination.TRANSFER -> Destination.DOWNLOADS
     else -> route
 }
 
 internal val primaryRoutes = listOf(
-    Destination.DOWNLOADS, Destination.BROWSER, Destination.TOOLS, Destination.FILES, Destination.SETTINGS,
+    Destination.BROWSER, Destination.DOWNLOADS, Destination.FILES, Destination.SETTINGS,
 )
 
 internal fun selectedPrimaryRoute(route: Destination, toolParent: Destination? = null): Destination? =
     when (val visible = visibleDownloadRoute(route)) {
         in primaryRoutes -> visible
         Destination.BACKUP -> Destination.SETTINGS
-        else -> when (toolParent?.let(::visibleDownloadRoute)) {
-            Destination.SETTINGS -> Destination.SETTINGS
-            Destination.DOWNLOADS -> Destination.DOWNLOADS
-            else -> Destination.TOOLS
-        }
+        Destination.BATCH -> Destination.DOWNLOADS
+        else -> Destination.DOWNLOADS
     }
 
 internal fun shellParentRoute(route: Destination, toolParent: Destination? = null): Destination =
     when (visibleDownloadRoute(route)) {
         Destination.BACKUP -> Destination.SETTINGS
-        Destination.DEVICE_PEER -> Destination.DEVICES
-        Destination.ACTIVITY, Destination.SCHEDULED, Destination.BATCH, Destination.INTEGRITY,
-        Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES -> toolParent?.let(::visibleDownloadRoute) ?: Destination.TOOLS
         Destination.SETTINGS -> toolParent?.let(::visibleDownloadRoute)?.takeUnless { it == Destination.SETTINGS } ?: Destination.DOWNLOADS
         else -> Destination.DOWNLOADS
     }
@@ -344,10 +334,6 @@ private fun ReiVexShell(
             Destination.BROWSER -> openBrowser()
             else -> {
                 if (next == Destination.SETTINGS) settingsParent = destination
-                if (next != Destination.DEVICE_PEER) {
-                    toolParent = if (next in setOf(Destination.SCHEDULED, Destination.ACTIVITY, Destination.BATCH,
-                            Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL, Destination.DEVICES)) destination else null
-                }
                 savedDestination = next
             }
         }
@@ -386,53 +372,6 @@ private fun ReiVexShell(
                                 Destination.FILES -> Box(Modifier.fillMaxSize().imePadding()) {
                                     CompletedFilesScreen(isActive = page == destination)
                                 }
-                                Destination.TOOLS -> ToolDirectory(onBack = ::goBack, go = ::route)
-                                Destination.SCHEDULED -> TransferCenterScreen(onBack = ::goBack, scheduledOnly = true)
-                                Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
-                                Destination.INTEGRITY -> DownloadIntegrityScreen(onBack = ::goBack)
-                                Destination.LINK_CHECK -> DownloadLinkCheckScreen(onBack = ::goBack)
-                                Destination.MEDIA_CONVERSION -> if (page == destination) {
-                                    com.reivex.browser.medialibrary.conversion.MediaConversionScreen(onBack = ::goBack)
-                                }
-                                Destination.MEDIA_INSPECTION -> if (page == destination) {
-                                    com.reivex.browser.medialibrary.inspection.MediaInspectionScreen(onBack = ::goBack)
-                                }
-                                Destination.TEXT_EDITOR -> if (page == destination) {
-                                    com.reivex.browser.editor.PlainTextEditorScreen(onBack = ::goBack)
-                                }
-                                Destination.REMOTE_ZIP -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    RemoteZipPreviewScreen(isActive = page == destination, onBack = ::goBack)
-                                } else Column(
-                                    Modifier.fillMaxSize().padding(24.dp),
-                                    verticalArrangement = Arrangement.Center,
-                                ) {
-                                    Text("Prévia de ZIP remoto indisponível", style = MaterialTheme.typography.titleMedium)
-                                    Text(
-                                        "Este recurso precisa do Android 8 ou mais novo. " +
-                                            "Neste aparelho, baixe o arquivo ZIP para abrir o conteúdo.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(top = 8.dp, bottom = 16.dp),
-                                    )
-                                    TextButton(onClick = ::goBack) { Text("Voltar") }
-                                }
-                                Destination.FTPS_TOOL -> if (page == destination) {
-                                    com.reivex.browser.filehub.ftps.FtpsBrowserScreen(onBack = ::goBack)
-                                }
-                                Destination.SFTP_TOOL -> if (page == destination) {
-                                    com.reivex.browser.filehub.sftp.SftpBrowserScreen(onBack = ::goBack)
-                                }
-                                Destination.WEBDAV_TOOL -> if (page == destination) {
-                                    com.reivex.browser.filehub.webdav.WebDavBrowserScreen(onBack = ::goBack)
-                                }
-                                Destination.DEVICES -> if (page == destination) {
-                                    // The route owns the local session only while displayed.
-                                    LocalTransferScreen(onBack = ::goBack, onConnectToPeer = { route(Destination.DEVICE_PEER) })
-                                }
-                                Destination.DEVICE_PEER -> if (page == destination) {
-                                    NearbyPeerScreen(onBack = ::goBack)
-                                }
-                                Destination.ACTIVITY -> ActivityScreen(onBack = ::goBack, downloadsOnly = true)
                                 Destination.BACKUP -> ReiVexSettingsStyle { BrowserFavoritesBackupScreen(onBack = ::goBack) }
                                 Destination.SETTINGS -> PlatformSettingsScreen(
                                     onBack = ::goBack, onTool = ::route,
@@ -485,7 +424,7 @@ private fun ReiVexShell(
                 Column(Modifier.fillMaxSize()) {
                     movableBody(Modifier.weight(1f).fillMaxWidth())
                     // Keep editors/scanners focused, especially while the keyboard is open.
-                    if (!videoPresentation && destination !in setOf(Destination.BACKUP, Destination.BATCH, Destination.INTEGRITY, Destination.LINK_CHECK, Destination.MEDIA_CONVERSION, Destination.MEDIA_INSPECTION, Destination.TEXT_EDITOR, Destination.REMOTE_ZIP, Destination.WEBDAV_TOOL, Destination.SFTP_TOOL, Destination.FTPS_TOOL)) {
+                    if (!videoPresentation && destination != Destination.BACKUP) {
                         NavigationBar(
                             modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
                             containerColor = navigationColors.surfaceContainer,
@@ -514,59 +453,3 @@ private fun PrimaryRouteLabel(entry: Destination) {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-internal data class ToolEntry(val route: Destination, val label: String = route.label)
-internal data class ToolSection(val title: String, val tools: List<ToolEntry>)
-
-internal val toolSections = listOf(
-    ToolSection("Links e downloads", listOf(
-        ToolEntry(Destination.BATCH, "Importar links em lote"),
-        ToolEntry(Destination.LINK_CHECK, "Verificar link"),
-        ToolEntry(Destination.SCHEDULED, "Agendamentos"),
-    )),
-    ToolSection("Arquivos e mídia", listOf(
-        ToolEntry(Destination.INTEGRITY, "Verificar integridade"),
-        ToolEntry(Destination.MEDIA_CONVERSION, "Converter mídia (só remux)"),
-        ToolEntry(Destination.REMOTE_ZIP),
-        ToolEntry(Destination.MEDIA_INSPECTION),
-        ToolEntry(Destination.TEXT_EDITOR),
-    )),
-    ToolSection("Rede e dispositivos", listOf(
-        ToolEntry(Destination.DEVICES),
-        ToolEntry(Destination.WEBDAV_TOOL, "WebDAV (somente leitura)"),
-        ToolEntry(Destination.SFTP_TOOL, "SFTP (somente leitura)"),
-        ToolEntry(Destination.FTPS_TOOL, "FTPS (somente leitura)"),
-    )),
-    ToolSection("Registros", listOf(ToolEntry(Destination.ACTIVITY))),
-)
-
-@Composable
-private fun ToolDirectory(onBack: () -> Unit, go: (Destination) -> Unit) {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            Modifier.widthIn(max = 520.dp).fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 24.dp),
-        ) {
-            item(key = "tools-header") { VexScreenHeader("Ferramentas", onBack = onBack) }
-            toolSections.forEach { section ->
-                item(key = section.title) {
-                    val visible = section.tools.filterNot {
-                        it.route == Destination.REMOTE_ZIP && Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-                    }
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        VexSectionLabel(section.title, modifier = Modifier.padding(bottom = 8.dp))
-                        if (section.title == "Rede e dispositivos") Text(
-                            "Downloads por link aceitam HTTP e HTTPS. FTP simples não é aceito; " +
-                                "WebDAV, SFTP e FTPS servem para navegar e baixar, sem enviar, apagar ou renomear arquivos remotos.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 8.dp),
-                        )
-                        visible.forEach { entry ->
-                            VexNavigationRow(entry.route.icon, entry.label) { go(entry.route) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
