@@ -187,7 +187,7 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.SPACE -> Icons.Rounded.Storage
     SettingsTarget.CLEANUP -> Icons.Rounded.CleaningServices
     SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.CloudUpload
-    SettingsTarget.ABOUT -> Icons.Rounded.Info
+    SettingsTarget.ABOUT, SettingsTarget.TOOLS -> Icons.Rounded.Info
 }
 
 internal fun BrowserDataControl.icon(): ImageVector = when (this) {
