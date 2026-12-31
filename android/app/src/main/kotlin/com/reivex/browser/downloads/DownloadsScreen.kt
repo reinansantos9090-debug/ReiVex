@@ -1003,7 +1003,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
                     )
-                    if (false) DropdownMenuItem(
+                    DropdownMenuItem(
                         text = { Text("Agendador") }, leadingIcon = { Icon(Icons.Rounded.EventAvailable, contentDescription = null) },
                         onClick = { queueMenu = false; showScheduleCenter = true },
                     )

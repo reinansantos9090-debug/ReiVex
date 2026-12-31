@@ -3987,6 +3987,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 BrowserApprovedMenuSectionItem("Configurações", Icons.Outlined.Settings) {
                                     menuSection = BrowserApprovedMenuSection.PREFERENCES
                                 }
+                                BrowserApprovedMenuSectionItem("Avançado", Icons.Outlined.Tune) {
+                                    menuSection = BrowserApprovedMenuSection.ADVANCED
+                                }
                             }
                             if (menuSection == BrowserApprovedMenuSection.TABS) {
                             BrowserApprovedMenuBack("Guias e histórico") { menuSection = BrowserApprovedMenuSection.ROOT }
@@ -4006,14 +4009,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                 enabled = activeTabId == tab.id && currentBrowserWebView === browser &&
                                     qrCaptureContext == null && !qrDecoding,
                                 onClick = { menu = false; startQrReader() },
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Perfil: ${currentProfile.label}") },
-                                onClick = { menu = false; showProfileDialog = true },
-                            )
-                            if (!privateOpen && profileAvailable) DropdownMenuItem(
-                                text = { Text("Credenciais do perfil atual") },
-                                onClick = { menu = false; showCredentialVault = true },
                             )
                             if (!browserDownloadsEnabled) DropdownMenuItem(
                                 text = { Text("Downloads desativados neste perfil") },
@@ -4043,10 +4038,6 @@ class DownloadBrowserActivity: ComponentActivity() {
                                         onClick = { menu = false; showTabHistory(BrowserTabHistoryDirection.FORWARD) })
                                 }
                             DropdownMenuItem(text={Text("Favoritos")},onClick={menu=false;browsingLibrary=BrowserLibrarySection.FAVORITES})
-                            if (false) DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
-                                menu = false
-                                onOpenOffline(null)
-                            })
                             }
                             if (menuSection == BrowserApprovedMenuSection.PREFERENCES) {
                             BrowserApprovedMenuBack("Configurações") { menuSection = BrowserApprovedMenuSection.ROOT }
@@ -4121,13 +4112,29 @@ class DownloadBrowserActivity: ComponentActivity() {
                             )
                             DropdownMenuItem(text={Text("Priorizar HTTPS")},onClick={menu=false;showHttpsSettings=true})
                             DropdownMenuItem(text={Text("Permissões de sites")},onClick={menu=false;popupSettings=true})
+                            if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
+                                menu=false;captureTab();onOpenLinkTab("")
+                            })
+                            }
+                            if (menuSection == BrowserApprovedMenuSection.ADVANCED) {
+                            BrowserApprovedMenuBack("Avançado") { menuSection = BrowserApprovedMenuSection.ROOT }
+                            BrowserMenuLabel("Perfil e diagnóstico")
+                            DropdownMenuItem(
+                                text = { Text("Perfil: ${currentProfile.label}") },
+                                onClick = { menu = false; showProfileDialog = true },
+                            )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(
+                                text = { Text("Credenciais do perfil atual") },
+                                onClick = { menu = false; showCredentialVault = true },
+                            )
+                            if (!privateOpen && profileAvailable) DropdownMenuItem(text={Text("Biblioteca offline")}, onClick={
+                                menu = false
+                                onOpenOffline(null)
+                            })
                             DropdownMenuItem(
                                 text = { Text("Compatibilidade do WebView") },
                                 onClick = { menu = false; showWebViewDiagnostics = true },
                             )
-                            if (browserHomeUrl != null) DropdownMenuItem(text={Text("Abrir ferramentas do navegador")},onClick={
-                                menu=false;captureTab();onOpenLinkTab("")
-                            })
                             }
                             if (menuSection == BrowserApprovedMenuSection.PAGE) {
                             BrowserApprovedMenuBack("Ferramentas da página") { menuSection = BrowserApprovedMenuSection.ROOT }

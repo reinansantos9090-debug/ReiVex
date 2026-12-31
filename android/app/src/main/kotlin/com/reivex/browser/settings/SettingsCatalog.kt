@@ -61,27 +61,3 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
         section("Navegação", SettingsTarget.SITE_DISPLAY),
         section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST),
     )),
-    TOOLS("Ferramentas e rede", "Utilitários e dispositivos", listOf(
-        section("Downloads e arquivos", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
-        section("Automação e rede", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
-    )),
-    STORAGE("Armazenamento e backup", "Espaço, limpeza e restauração", listOf(
-        section("Armazenamento local", SettingsTarget.SPACE, SettingsTarget.CLEANUP),
-        section("Backup e restauração", SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
-    )),
-    ABOUT("Sobre o ReiVex", "Versão e informações", listOf(section("Informações", SettingsTarget.ABOUT))),
-}
-
-private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
-
-internal val hiddenSettingsTargets = setOf(SettingsTarget.PASSWORD_GENERATOR, SettingsTarget.FEEDS,
-    SettingsTarget.DEVICES, SettingsTarget.DOWNLOAD_PROXY, SettingsTarget.ADVANCED,
-    SettingsTarget.PROFILES, SettingsTarget.SITE_MANAGER, SettingsTarget.ACTIVITY,
-    SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY,
-    SettingsTarget.SCHEDULE, SettingsTarget.CUSTOM_CATEGORIES, SettingsTarget.LINK_AUTH)
-internal fun findSettingsTargets(query: String): List<SettingsTarget> =
-    SettingsTarget.entries.filter { it !in hiddenSettingsTargets && it.matches(query) }
-
-
-internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
-    SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets).filter { it.matches(query) }

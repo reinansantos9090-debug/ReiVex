@@ -85,6 +85,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
     var blocklistPreview by remember { mutableStateOf<TorrentIpBlocklist.Review?>(null) }
     var blocklistRemove by remember { mutableStateOf(false) }
     var blocklistNotice by remember { mutableStateOf<String?>(null) }
+    var advancedExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(peerBlocklist) {
         try { blocklistCount = withContext(Dispatchers.IO) { peerBlocklist.read().size } }
@@ -262,6 +263,13 @@ internal fun TorrentSettings(queue: TorrentQueue) {
             ) { Text("Escolher a pasta ao salvar") }
         }
         item {
+            TorrentSettingRow(Icons.Rounded.Tune, "Avançado",
+                if (advancedExpanded) "Ocultar monitoramento, conexões, descoberta, bloqueio de IP, criptografia e portas."
+                else "Monitoramento, conexões, descoberta, bloqueio de IP, criptografia e portas.",
+                true) { advancedExpanded = !advancedExpanded }
+        }
+        if (advancedExpanded) {
+        item {
             TorrentGroup("Monitoramento")
             TorrentSwitch(Icons.Rounded.AddToQueue, "Adicionar torrents automaticamente", "Importa arquivos .torrent da pasta autorizada.",
                 options.autoAdd, options.enabled) { on ->
@@ -371,6 +379,7 @@ internal fun TorrentSettings(queue: TorrentQueue) {
                     old.copy(portEnd = n)
                 }
             }
+        }
         }
     }
     blocklistPreview?.let { preview ->

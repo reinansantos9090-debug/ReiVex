@@ -414,7 +414,7 @@ internal fun TransferCenterScreen(
         loadFailed = false
         try {
             queueGroups = withContext(Dispatchers.IO) {
-                val groups = if (scheduledOnly) emptyList() else store.downloadQueues()
+                val groups = store.downloadQueues()
                 DownloadSnapshots.items.value = store.all()
                 groups
             }
@@ -902,6 +902,11 @@ internal fun TransferCenterScreen(
                             "Próximos horários",
                             "A lista mostra os horários definidos por você. Pausas e regras de rede continuam valendo.",
                         )
+                        val delay = remember { DownloadAdvancedPreferences(context).scheduleMinutes }
+                        if (delay > 0) Text("Novos links aguardam $delay min após serem adicionados.", style = MaterialTheme.typography.bodySmall)
+                        queueGroups.filter { it.window != null }.forEach { group ->
+                            Text("${group.name}: ${group.window?.summary()}", style = MaterialTheme.typography.bodySmall)
+                        }
                     }
                 }
                 val rows = if (scheduledOnly) scheduledRows.map { it.second }

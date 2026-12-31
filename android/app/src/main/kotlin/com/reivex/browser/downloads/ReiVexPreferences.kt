@@ -27,6 +27,12 @@ internal class ReiVexPreferences(context: Context) {
         check(old.commit()) { "Could not persist transfer preset" }
     }
 
+    suspend fun setPreferences(values: Map<String, String>) = withContext(Dispatchers.IO) {
+        val edit = preferences.edit()
+        values.forEach { (key, value) -> edit.putString(key, value) }
+        check(edit.commit()) { "Could not persist preferences" }
+    }
+
     suspend fun setPreference(key: String, value: String) = withContext(Dispatchers.IO) {
         check(preferences.edit().putString(key, value).commit()) { "Could not persist preference" }
     }

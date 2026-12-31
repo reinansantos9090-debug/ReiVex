@@ -117,14 +117,12 @@ import com.reivex.browser.BuildConfig
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.reivex.browser.dashboard.Destination
-import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
-import com.reivex.browser.proxy.DownloadProxySettingsScreen
 import com.reivex.browser.overlay.DownloadProgressOverlaySettings
 import com.reivex.browser.ui.components.ReiVexSettingsTransition
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome

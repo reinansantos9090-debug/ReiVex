@@ -130,6 +130,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
     val context=LocalContext.current
     val jobs by queue.jobs.collectAsStateWithLifecycle()
     var jobFilter by rememberSaveable { mutableStateOf("Todos") }
+    var advancedExpanded by rememberSaveable { mutableStateOf(false) }
     val referenceExport = rememberTorrentPublicReferenceExport(queue, jobs)
     val options = remember { queue.readOptions() }
     val scope=rememberCoroutineScope()
@@ -290,7 +291,12 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 }
             }
         }
-        item(key = "torrent-engine-actions") {
+        item(key = "torrent-advanced-toggle") {
+            TextButton(onClick = { advancedExpanded = !advancedExpanded }) {
+                Text(if (advancedExpanded) "Ocultar avançado" else "Avançado")
+            }
+        }
+        if (advancedExpanded || processingSeedBatch) item(key = "torrent-engine-actions") {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (processingSeedBatch) {
                     seedBatchProgress?.let { progress ->
@@ -345,6 +351,7 @@ private fun TorrentList(queue: TorrentQueue, incoming: Uri?, onDismiss: () -> Un
                 error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
             }
         }
+        if (advancedExpanded || referenceDraft.reading || referenceDraft.error != null || referenceExport.result != null)
         item(key = "public-torrent-references") {
             Column {
                 TextButton(enabled = referenceExport.enabled, onClick = referenceExport.open) {
