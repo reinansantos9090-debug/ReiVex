@@ -90,6 +90,9 @@ import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.theme.ReiVexTokens
 import com.reivex.browser.ui.motion.startReiVexPane
 import com.reivex.browser.ui.components.ReiVexPageTransition
+import com.reivex.browser.ui.components.enumNameSaver
+import com.reivex.browser.ui.components.nullableEnumNameSaver
+import com.reivex.browser.BuildConfig
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexNavigationRow
 import com.reivex.browser.ui.components.VexSectionLabel
@@ -190,7 +193,16 @@ class ReiVexHomeActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        // Saved state written by another build may reference R8-obfuscated
+        // Serializable enum names that no longer exist after an update;
+        // restoring it crashes the first screen that reads it (Settings).
+        // Discard it once per version change instead of restoring blindly.
+        val shellState = getSharedPreferences("reivex_shell_state", MODE_PRIVATE)
+        val versionChanged = shellState.getInt("version_code", 0) != BuildConfig.VERSION_CODE
+        if (versionChanged) {
+            shellState.edit().putInt("version_code", BuildConfig.VERSION_CODE).apply()
+        }
+        super.onCreate(if (versionChanged) null else savedInstanceState)
         lifecycleScope.launch(Dispatchers.IO) {
             runCatching { RetiredVideoMetadataCleanup.run(applicationContext) }
         }
@@ -302,13 +314,13 @@ private fun ReiVexShell(
 ) {
     val videoPip = LocalVideoPip.current
     val videoPresentation = videoPip?.inPip == true || videoPip?.fullscreen == true
-    var savedDestination by rememberSaveable { mutableStateOf(Destination.DOWNLOADS) }
+    var savedDestination by rememberSaveable(saver = enumNameSaver(Destination.DOWNLOADS)) { mutableStateOf(Destination.DOWNLOADS) }
     val destination = visibleDownloadRoute(savedDestination)
     var openQueueInDownloads by rememberSaveable {
         mutableStateOf(savedDestination == Destination.TRANSFER)
     }
-    var toolParent by rememberSaveable { mutableStateOf<Destination?>(null) }
-    var settingsParent by rememberSaveable { mutableStateOf<Destination?>(null) }
+    var toolParent by rememberSaveable(saver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
+    var settingsParent by rememberSaveable(saver = nullableEnumNameSaver<Destination>()) { mutableStateOf<Destination?>(null) }
     val holder = rememberSaveableStateHolder()
     LaunchedEffect(Unit) {
         if (savedDestination == Destination.TRANSFER) savedDestination = Destination.DOWNLOADS
