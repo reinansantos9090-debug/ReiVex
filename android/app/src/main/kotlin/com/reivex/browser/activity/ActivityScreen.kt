@@ -35,7 +35,7 @@ import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private enum class ActivityPage { TIMELINE, EVENT, RECORDING }
+private enum class ActivityPage { TIMELINE, EVENT, RECORDING, MONITOR }
 private data class ActivityLoad(val events: List<ActivityEvent>, val failed: Boolean = false)
 
 @OptIn(ExperimentalLayoutApi::class)
