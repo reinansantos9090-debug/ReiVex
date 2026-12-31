@@ -125,6 +125,8 @@ import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
 import com.reivex.browser.overlay.DownloadProgressOverlaySettings
 import com.reivex.browser.ui.components.ReiVexSettingsTransition
+import com.reivex.browser.ui.components.enumNameSaver
+import com.reivex.browser.ui.components.nullableEnumNameSaver
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -206,9 +208,9 @@ internal fun PlatformSettingsScreen(
 
 @Composable
 private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
-    var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
-    var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
-    var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
+    var group by rememberSaveable(saver = nullableEnumNameSaver<SettingsGroup>()) { mutableStateOf<SettingsGroup?>(null) }
+    var target by rememberSaveable(saver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
+    var previousTarget by rememberSaveable(saver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     var requestSearchFocus by remember { mutableStateOf(false) }
@@ -836,7 +838,7 @@ private enum class AboutPage(val title: String) {
 private fun AboutSettings(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     var failure by remember { mutableStateOf<String?>(null) }
-    var page by rememberSaveable { mutableStateOf(AboutPage.HOME) }
+    var page by rememberSaveable(saver = enumNameSaver(AboutPage.HOME)) { mutableStateOf(AboutPage.HOME) }
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
