@@ -40,7 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class BackupDestination { OVERVIEW, PROJECTS, FAVORITES }
+private enum class BackupDestination { OVERVIEW, PROJECTS, FAVORITES, DASHBOARD }
 
 @Composable
 fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
@@ -50,7 +50,7 @@ fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
     when (screen) {
         BackupDestination.FAVORITES -> BrowserFavoritesBackupScreen(onBack = ::back)
         BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack = ::back)
-        BackupDestination.OVERVIEW -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
+        BackupDestination.OVERVIEW, BackupDestination.DASHBOARD -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
             VexSectionLabel("Dados locais", "Escolha quais dados deseja guardar ou restaurar.")
             BackupEntry("Projetos e exportações", "Backup de projetos, tarefas e notas, com exportação por formato.") {
                 screen = BackupDestination.PROJECTS
