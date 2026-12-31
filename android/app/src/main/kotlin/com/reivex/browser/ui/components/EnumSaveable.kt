@@ -1,5 +1,7 @@
 package com.reivex.browser.ui.components
 
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.Saver
 
 /**
@@ -11,16 +13,20 @@ import androidx.compose.runtime.saveable.Saver
  * that first reads it. A plain name string survives obfuscation, and an
  * unknown name restores to the default instead of crashing.
  */
-internal inline fun <reified T : Enum<T>> enumNameSaver(default: T): Saver<T, Any> = Saver(
-    save = { it.name },
+internal inline fun <reified T : Enum<T>> enumNameSaver(default: T): Saver<MutableState<T>, Any> = Saver(
+    save = { it.value.name },
     restore = { saved ->
-        (saved as? String)?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default
+        mutableStateOf(
+            (saved as? String)?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default,
+        )
     },
 )
 
-internal inline fun <reified T : Enum<T>> nullableEnumNameSaver(): Saver<T?, Any> = Saver(
-    save = { it?.name ?: "" },
+internal inline fun <reified T : Enum<T>> nullableEnumNameSaver(): Saver<MutableState<T?>, Any> = Saver(
+    save = { it.value?.name ?: "" },
     restore = { saved ->
-        (saved as? String)?.let { name -> enumValues<T>().firstOrNull { it.name == name } }
+        mutableStateOf(
+            (saved as? String)?.let { name -> enumValues<T>().firstOrNull { it.name == name } },
+        )
     },
 )
