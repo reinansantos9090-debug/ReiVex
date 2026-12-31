@@ -22,11 +22,11 @@ class FileManagerOpenPolicyTest {
             fileManagerOpenRoute("application/octet-stream", "track.flac"))
         assertEquals(FileManagerOpenRoute.Internal(FileLibraryCategory.IMAGES),
             fileManagerOpenRoute("image/jpeg", "photo.jpg"))
-        assertEquals(FileManagerOpenRoute.Internal(FileLibraryCategory.DOCUMENTS),
+        assertEquals(FileManagerOpenRoute.External,
             fileManagerOpenRoute("application/pdf", "report.pdf"))
-        assertEquals(FileManagerOpenRoute.Internal(FileLibraryCategory.DOCUMENTS),
+        assertEquals(FileManagerOpenRoute.External,
             fileManagerOpenRoute("text/plain", "notes.txt"))
-        assertEquals(FileManagerOpenRoute.Internal(FileLibraryCategory.DOCUMENTS),
+        assertEquals(FileManagerOpenRoute.External,
             fileManagerOpenRoute("text/x-markdown", "notes.md"))
         assertEquals(FileManagerOpenRoute.Internal(FileLibraryCategory.VIDEOS),
             fileManagerOpenRoute("application/x-matroska", "episode.mkv"))
