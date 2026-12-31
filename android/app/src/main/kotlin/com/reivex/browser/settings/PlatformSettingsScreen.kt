@@ -208,9 +208,9 @@ internal fun PlatformSettingsScreen(
 
 @Composable
 private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
-    var group by rememberSaveable(saver = nullableEnumNameSaver<SettingsGroup>()) { null }
-    var target by rememberSaveable(saver = nullableEnumNameSaver<SettingsTarget>()) { null }
-    var previousTarget by rememberSaveable(saver = nullableEnumNameSaver<SettingsTarget>()) { null }
+    var group by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsGroup>()) { mutableStateOf<SettingsGroup?>(null) }
+    var target by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
+    var previousTarget by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     var requestSearchFocus by remember { mutableStateOf(false) }
@@ -838,7 +838,7 @@ private enum class AboutPage(val title: String) {
 private fun AboutSettings(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     var failure by remember { mutableStateOf<String?>(null) }
-    var page by rememberSaveable(saver = enumNameSaver(AboutPage.HOME)) { AboutPage.HOME }
+    var page by rememberSaveable(stateSaver = enumNameSaver(AboutPage.HOME)) { mutableStateOf(AboutPage.HOME) }
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
