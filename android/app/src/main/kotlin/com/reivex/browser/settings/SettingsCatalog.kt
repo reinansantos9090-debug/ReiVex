@@ -61,3 +61,16 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
         section("Navegação", SettingsTarget.SITE_DISPLAY),
         section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST),
     )),
+    STORAGE("Armazenamento e backup", "Espaço, limpeza e restauração", listOf(
+        section("Armazenamento local", SettingsTarget.SPACE, SettingsTarget.CLEANUP),
+        section("Backup e restauração", SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
+    )),
+    ABOUT("Sobre o ReiVex", "Versão e informações", listOf(section("Informações", SettingsTarget.ABOUT))),
+}
+
+private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
+
+internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }
+
+internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
+    SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets).filter { it.matches(query) }
