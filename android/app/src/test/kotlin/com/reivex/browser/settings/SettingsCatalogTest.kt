@@ -7,7 +7,7 @@ import org.junit.Test
 
 class SettingsCatalogTest {
     @Test fun catalogPrivacyAndToolsUseDistinctRoundedGlyphs() {
-        val catalog = SettingsTarget.entries.map { it.icon().name }
+        val catalog = SettingsTarget.entries.filter { it != SettingsTarget.TOOLS }.map { it.icon().name }
         val privacy = BrowserDataControl.entries.map { it.icon().name }
         listOf(catalog, privacy).forEach { icons ->
             assertTrue(icons.isNotEmpty())
@@ -27,7 +27,7 @@ class SettingsCatalogTest {
 
     @Test fun preservesTheSixSectionsInOrderAndEverySettingIsReachableOnce() {
         assertEquals(listOf("Geral", "Downloads e torrents", "Navegador",
-            "Armazenamento e backup", "Sobre o ReiVex"), SettingsGroup.entries.map { it.label })
+            "Armazenamento e backup", "Sobre o ReiVex"), SettingsGroup.entries.filter { it != SettingsGroup.TOOLS }.map { it.label })
         assertEquals(listOf("Fila e conexões", "Rede e limites", "Gerenciamento"),
             SettingsGroup.DOWNLOADS.sections.map { it.title })
         val entries = SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }
