@@ -40,7 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private enum class BackupDestination { OVERVIEW, PROJECTS, FAVORITES, DASHBOARD }
+private enum class BackupDestination { OVERVIEW, PROJECTS, FAVORITES }
 
 @Composable
 fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
@@ -49,7 +49,6 @@ fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
     BackHandler(enabled = screen != BackupDestination.OVERVIEW) { back() }
     when (screen) {
         BackupDestination.FAVORITES -> BrowserFavoritesBackupScreen(onBack = ::back)
-        BackupDestination.DASHBOARD -> DashboardSettingsBackupScreen(onBack = ::back)
         BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack = ::back)
         BackupDestination.OVERVIEW -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
             VexSectionLabel("Dados locais", "Escolha quais dados deseja guardar ou restaurar.")
@@ -58,9 +57,6 @@ fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
             }
             BackupEntry("Favoritos do navegador", "Guarde ou importe os endereços dos sites do navegador normal.") {
                 screen = BackupDestination.FAVORITES
-            }
-            BackupEntry("Organização do painel", "Guarde a ordem, a visibilidade e os atalhos do painel.") {
-                screen = BackupDestination.DASHBOARD
             }
             Text("Os arquivos de backup não são criptografados.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
