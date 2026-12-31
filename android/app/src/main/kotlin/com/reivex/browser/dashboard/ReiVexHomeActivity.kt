@@ -372,6 +372,7 @@ private fun ReiVexShell(
                                 Destination.FILES -> Box(Modifier.fillMaxSize().imePadding()) {
                                     CompletedFilesScreen(isActive = page == destination)
                                 }
+                                Destination.BATCH -> DownloadBatchScreen(onBack = ::goBack)
                                 Destination.BACKUP -> ReiVexSettingsStyle { BrowserFavoritesBackupScreen(onBack = ::goBack) }
                                 Destination.SETTINGS -> PlatformSettingsScreen(
                                     onBack = ::goBack, onTool = ::route,
