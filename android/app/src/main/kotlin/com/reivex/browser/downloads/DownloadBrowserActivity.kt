@@ -4856,6 +4856,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             onClick=pickDetected@{
                                                 if (isCaptureHidden(tab.url, item.url)) return@pickDetected
                                                 showMedia=false
+                                                if (BrowserBloggerResolver.isEmbed(item.page)) {
+                                                    scope.launch {
+                                                        val ua=transferAgent(browser.settings.userAgentString)
+                                                        val cookie=runCatching { CookieManager.getInstance().getCookie(item.page) }.getOrNull()
+                                                        val fresh=withTimeoutOrNull(12_000) {
+                                                            BrowserBloggerResolver.resolve(item.page,ua,cookie)
+                                                        }.orEmpty().firstOrNull { it.quality==item.quality }
+                                                        val chosen=fresh?.url ?: item.downloadUrl
+                                                        if(fresh!=null) mediaRequests[mediaRequestKey(fresh.url)]=
+                                                            android.os.SystemClock.elapsedRealtime() to
+                                                            mapOf("Referer" to item.page) + (ua?.let { mapOf("User-Agent" to it) } ?: emptyMap())
+                                                        offer(chosen,ua,item.disposition.takeIf {it.isNotBlank()},
+                                                            item.mimeHint.takeIf {it.isNotBlank()},title,item.page,item.capture,
+                                                            providerEstimatedSize=fresh?.estimatedBytes ?: item.estimatedBytes,
+                                                            responseObserved=true,declaredAudio=item.declaredAudio)
+                                                    }
+                                                    return@pickDetected
+                                                }
                                                 offer(item.downloadUrl,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
                                                     when(item.format) {
                                                         "hls" -> "application/vnd.apple.mpegurl"
