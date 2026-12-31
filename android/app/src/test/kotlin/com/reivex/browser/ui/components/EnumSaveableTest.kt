@@ -1,5 +1,6 @@
 package com.reivex.browser.ui.components
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.SaverScope
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -15,24 +16,24 @@ class EnumSaveableTest {
     @Test
     fun savesConstantNameNotObject() {
         val saver = enumNameSaver(Sample.FIRST)
-        assertEquals("SECOND", with(saver) { scope.save(Sample.SECOND) })
-        assertEquals(Sample.SECOND, saver.restore("SECOND"))
+        assertEquals("SECOND", with(saver) { scope.save(mutableStateOf(Sample.SECOND)) })
+        assertEquals(Sample.SECOND, saver.restore("SECOND")?.value)
     }
 
     @Test
     fun unknownOrLegacySavedValueRestoresDefault() {
         val saver = enumNameSaver(Sample.FIRST)
-        assertEquals(Sample.FIRST, saver.restore("REMOVED_CONSTANT"))
-        assertEquals(Sample.FIRST, saver.restore(Sample.SECOND))
-        assertEquals(Sample.FIRST, saver.restore(""))
+        assertEquals(Sample.FIRST, saver.restore("REMOVED_CONSTANT")?.value)
+        assertEquals(Sample.FIRST, saver.restore(Sample.SECOND)?.value)
+        assertEquals(Sample.FIRST, saver.restore("")?.value)
     }
 
     @Test
     fun nullableSaverRoundTripsAndToleratesLegacyValues() {
         val saver = nullableEnumNameSaver<Sample>()
-        assertEquals("", with(saver) { scope.save(null) })
-        assertNull(saver.restore(""))
-        assertNull(saver.restore("REMOVED_CONSTANT"))
-        assertEquals(Sample.FIRST, saver.restore("FIRST"))
+        assertEquals("", with(saver) { scope.save(mutableStateOf<Sample?>(null)) })
+        assertNull(saver.restore("")?.value)
+        assertNull(saver.restore("REMOVED_CONSTANT")?.value)
+        assertEquals(Sample.FIRST, saver.restore("FIRST")?.value)
     }
 }
