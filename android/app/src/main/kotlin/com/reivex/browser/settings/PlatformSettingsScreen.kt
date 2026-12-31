@@ -147,7 +147,7 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
     SettingsGroup.DOWNLOADS -> Icons.Outlined.OutlinedFileDownload
     SettingsGroup.BROWSER -> Icons.Outlined.OutlinedLanguage
     SettingsGroup.STORAGE -> Icons.Outlined.OutlinedFolder
-    SettingsGroup.ABOUT -> Icons.Outlined.OutlinedInfo
+    SettingsGroup.ABOUT, SettingsGroup.TOOLS -> Icons.Outlined.OutlinedInfo
 }
 
 /** The same action has the same icon in the menu, search and submenu. */
@@ -255,7 +255,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
-    val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
+    val screen = target?.takeIf { it !in hiddenSettingsTargets }?.let { "item:${it.name}" } ?: group?.takeIf { it != SettingsGroup.TOOLS }?.let { "group:${it.name}" } ?: "root"
     ReiVexSettingsTransition(screen, returning, modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
@@ -296,7 +296,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
-                        SettingsGroup.entries.forEach { item ->
+                        SettingsGroup.entries.filter { it != SettingsGroup.TOOLS }.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) {
                                 failure = null
                                 if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT)
