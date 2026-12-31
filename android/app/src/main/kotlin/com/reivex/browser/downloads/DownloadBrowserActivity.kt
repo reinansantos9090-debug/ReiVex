@@ -1544,6 +1544,8 @@ class DownloadBrowserActivity: ComponentActivity() {
         val observed=remember {ConcurrentHashMap<String,PlayerMediaCandidate>()}
         val sourceOptions=remember { BrowserMediaShelf() }
         val inspectedHls=remember {mutableSetOf<String>()}
+        val bloggerEmbeds=remember {mutableSetOf<String>()}
+        val bloggerJobs=remember {mutableListOf<Job>()}
         val hlsProbeSlots=remember { Semaphore(2) }
         val hlsJobs=remember {mutableListOf<Job>()}
         val popupViews=remember {mutableListOf<WebView>()}
@@ -1621,6 +1623,36 @@ class DownloadBrowserActivity: ComponentActivity() {
                     candidateRefreshJob = null
                     updateCandidates()
                 }
+            }
+        }
+
+        fun resolveBlogger(embedUrl:String) {
+            if(!detectionAllowed(tab.url) || !BrowserBloggerResolver.isEmbed(embedUrl))return
+            val key=embedUrl.hashCode().toString()
+            if(bloggerEmbeds.size>=4 || !bloggerEmbeds.add(key))return
+            val generation=discoveryGeneration
+            bloggerJobs+=scope.launch {
+                try {
+                    val ua=transferAgent(web?.settings?.userAgentString)
+                    val cookie=runCatching { CookieManager.getInstance().getCookie(embedUrl) }.getOrNull()
+                    val streams=withTimeoutOrNull(12_000) {
+                        BrowserBloggerResolver.resolve(embedUrl,ua,cookie)
+                    }.orEmpty()
+                    if(generation==discoveryGeneration && detectionAllowed(tab.url)) {
+                        streams.forEach { stream ->
+                            mediaRequests[mediaRequestKey(stream.url)]=
+                                android.os.SystemClock.elapsedRealtime() to
+                                mapOf("Referer" to embedUrl) + (ua?.let { mapOf("User-Agent" to it) } ?: emptyMap())
+                            sourceOptions.record(BrowserMediaOption(
+                                url=stream.url,page=embedUrl,frame="blogger:$key",
+                                quality=stream.quality,format="video",origin="response-media",
+                                mimeHint="video/mp4",reportedMime="video/mp4",
+                                estimatedBytes=stream.estimatedBytes))
+                        }
+                        if(streams.isNotEmpty())refreshCandidates(immediate=true)
+                    }
+                } catch(c:CancellationException) {throw c}
+                catch(_:Exception) { }
             }
         }
         fun discoverHls() {
@@ -1822,6 +1854,8 @@ class DownloadBrowserActivity: ComponentActivity() {
                             return WebResourceResponse("text/plain", "UTF-8", java.io.ByteArrayInputStream(byteArrayOf()))
                         }
                         rememberMediaRequest(request, browserUserAgentBoundary::acceptsObservedHeader)
+                        if(request.method=="GET" && BrowserBloggerResolver.isEmbed(request.url.toString()))
+                            resolveBlogger(request.url.toString())
                         return null
                     }
                     override fun shouldOverrideUrlLoading(view: WebView,request: WebResourceRequest): Boolean {
@@ -1931,7 +1965,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                         cancelLocation()
                         clearMediaRequests()
                         discoveryGeneration++;discoveryRequested=false
-                        hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
+                        hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0;bloggerJobs.forEach {it.cancel()};bloggerJobs.clear();bloggerEmbeds.clear()
                         manuallyStopped=false
                         pageLoading=true
                         progress=1
@@ -3844,7 +3878,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                     }
                     refreshCandidates(immediate = true)
                     discoveryGeneration++
-                    hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0
+                    hlsJobs.forEach {it.cancel()};hlsJobs.clear();inspectedHls.clear();discoveringHls=0;bloggerJobs.forEach {it.cancel()};bloggerJobs.clear();bloggerEmbeds.clear()
                     discoveryRequested=true
                     val generation=discoveryGeneration
                     cancelDelayedMediaScans()
@@ -4822,6 +4856,24 @@ class DownloadBrowserActivity: ComponentActivity() {
                                             onClick=pickDetected@{
                                                 if (isCaptureHidden(tab.url, item.url)) return@pickDetected
                                                 showMedia=false
+                                                if (BrowserBloggerResolver.isEmbed(item.page)) {
+                                                    scope.launch {
+                                                        val ua=transferAgent(browser.settings.userAgentString)
+                                                        val cookie=runCatching { CookieManager.getInstance().getCookie(item.page) }.getOrNull()
+                                                        val fresh=withTimeoutOrNull(12_000) {
+                                                            BrowserBloggerResolver.resolve(item.page,ua,cookie)
+                                                        }.orEmpty().firstOrNull { it.quality==item.quality }
+                                                        val chosen=fresh?.url ?: item.downloadUrl
+                                                        if(fresh!=null) mediaRequests[mediaRequestKey(fresh.url)]=
+                                                            android.os.SystemClock.elapsedRealtime() to
+                                                            mapOf("Referer" to item.page) + (ua?.let { mapOf("User-Agent" to it) } ?: emptyMap())
+                                                        offer(chosen,ua,item.disposition.takeIf {it.isNotBlank()},
+                                                            item.mimeHint.takeIf {it.isNotBlank()},title,item.page,item.capture,
+                                                            providerEstimatedSize=fresh?.estimatedBytes ?: item.estimatedBytes,
+                                                            responseObserved=true,declaredAudio=item.declaredAudio)
+                                                    }
+                                                    return@pickDetected
+                                                }
                                                 offer(item.downloadUrl,transferAgent(browser.settings.userAgentString),item.disposition.takeIf {it.isNotBlank()},
                                                     when(item.format) {
                                                         "hls" -> "application/vnd.apple.mpegurl"
