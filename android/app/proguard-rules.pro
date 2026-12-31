@@ -15,3 +15,8 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Tombstone workers scheduled by older versions must keep their FQCN.
+-keep class com.reivex.browser.feeds.FeedSyncWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class com.reivex.browser.updates.ReleaseCheckWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class com.reivex.browser.activity.monitoring.PublicGithubActivityWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
