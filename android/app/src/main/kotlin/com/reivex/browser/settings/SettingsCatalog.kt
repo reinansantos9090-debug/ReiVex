@@ -74,8 +74,13 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
 
-internal val hiddenSettingsTargets: Set<SettingsTarget> =
+// Lazy on purpose: SettingsGroup's entries call section() from this file,
+// which initializes this file class while SettingsGroup.entries is still
+// null. Computing this eagerly in the file initializer crashes Settings
+// with an NPE inside SettingsGroup.<clinit> on a cold start.
+internal val hiddenSettingsTargets: Set<SettingsTarget> by lazy {
     SettingsTarget.entries.toSet() - SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }.toSet()
+}
 
 internal fun findSettingsTargets(query: String): List<SettingsTarget> =
     SettingsTarget.entries.filter { it !in hiddenSettingsTargets && it.matches(query) }
