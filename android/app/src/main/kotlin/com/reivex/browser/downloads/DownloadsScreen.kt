@@ -996,18 +996,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                     if (!groupMenu) onOpenSettings?.let { open ->
                         DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
-                    DropdownMenuItem(
-                        text = { Text("Exportar downloads em CSV") }, leadingIcon = { Icon(Icons.Rounded.TableView, contentDescription = null) },
-                        enabled = visible.isNotEmpty() && !exportingHistory,
-                        onClick = {
-                            queueMenu = false
-                            exportSelection = visible.take(DownloadRecordExport.MAX_ROWS).map { item ->
-                                DownloadRecordExportCandidate(
-                                    filename = DownloadRecordExport.safeFilename(item.name),
-                                    status = DownloadRecordExportStatus.entries.firstOrNull { it.name == item.state }
-                                        ?: DownloadRecordExportStatus.UNKNOWN,
-                                    knownBytes = item.total.takeIf { it >= 0L },
-                                )
                             }
                         },
                     )
@@ -1275,8 +1263,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") }, leadingIcon = { Icon(Icons.Rounded.ShowChart, contentDescription = null) },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") }, leadingIcon = { Icon(Icons.Rounded.Segment, contentDescription = null) },
-                                            onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") }, leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
@@ -1890,7 +1876,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     val entries = remember(snapshots) {
         uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
-    val showGrid = category == null && !searchAll
+    val showGrid = false // Arquivos é lista única de baixados, sem biblioteca por categorias.
     LaunchedEffect(showGrid, isActive, refresh) {
         if (showGrid && isActive) internalStorage = withContext(Dispatchers.IO) {
             // StatFs reads the filesystem counters; it never scans user folders.

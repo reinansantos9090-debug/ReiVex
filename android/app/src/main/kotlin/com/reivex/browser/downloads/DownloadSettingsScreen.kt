@@ -248,7 +248,7 @@ private enum class TransferSection(
     val options: List<DownloadChoice>,
 ) {
     CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
-        listOf(executionMethodOption, connectionsOption, partSizeOption, minimumPartOption, minimumSplitOption, bufferOption)),
+        listOf(executionMethodOption, connectionsOption)),
     RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
         listOf(retriesOption, retryDelayOption)),
 }
