@@ -826,9 +826,16 @@ internal object BrowserMediaCapture {
     if(e.source===parent&&d.type==='REI_SCAN'){if(d.prepare)prepare();scan();scanOptions(!!d.prepare);children().forEach(f=>{try{f.contentWindow.postMessage({type:'REI_SCAN',prepare:!!d.prepare},'*')}catch(e){}});}
     if(d.type==='REI_FRAME_REQUEST')children().filter(f=>f.contentWindow===e.source).forEach(sendFrame);
   });
-  // Only an explicit toolbar request asks the existing visible player to load
-  // metadata. Never autoplay, click ads, or scrape arbitrary script URLs.
+  // Prepare loads declared player metadata/iframes without playing.
+  // Never autoplay for the visitor, click ads, or scrape arbitrary script URLs.
   const prepare=()=>{if(!frame.known||!frame.allowed)return;
+    // Lazy episode players keep the server iframe in data-src until play.
+    // Loading that declared iframe (without playing) lets the in-frame
+    // scanner see the manifest the player itself requests.
+    children().slice(0,8).forEach(f=>{try{
+      const r=rect(f),lazy=f.getAttribute('data-src')||f.getAttribute('data-lazy-src')||f.getAttribute('data-url');
+      if(r&&r.width>=200&&r.height>=110&&!adElement(f)&&lazy&&!f.getAttribute('src')&&!badUrl(lazy))f.src=lazy;
+    }catch(e){}});
     Array.from(document.querySelectorAll('video')).forEach(v=>{const r=rect(v);
       if(!r||r.width<200||r.height<110||adElement(v)||v.readyState>=1||v.autoplay&&v.muted&&v.loop)return;
       const source=v.currentSrc||v.src||(v.querySelector('source[src]')||{}).src;
@@ -849,12 +856,18 @@ internal object BrowserMediaCapture {
     if(hasVisiblePlayer)return false;
     const episode=/\b(?:T(?:emporada)?\s*\d+\s*)?EP(?:is[oó]dio)?[.\s_-]*\d+\b|\bepis[oó]dio\s*\d+\b|\bepisode\s*\d+\b|\bS\d{1,2}\s*E\d{1,3}\b/i;
     const action=/^(?:assistir|watch|play|reproduzir|ver\s+(?:o\s+)?(?:epis[oó]dio|ep\.?))\b/i;
-    const buttons=Array.from(document.querySelectorAll('button,[role="button"],input[type="button"]')).slice(0,160);
+    const buttons=Array.from(document.querySelectorAll('button,[role="button"],input[type="button"],[class*="play" i],[id*="play" i]')).slice(0,240);
+    const pageEpisode=episode.test(document.title+' '+location.pathname);
     const target=buttons.find(button=>{
       if(button.disabled||button.closest('a')||adElement(button))return false;
       const r=rect(button);if(!r||r.width<24||r.height<16)return false;
       const label=String(button.getAttribute('aria-label')||button.getAttribute('title')||button.value||button.textContent||'').trim().replace(/\s+/g,' ');
-      return label.length<=180&&action.test(label)&&episode.test(label);
+      if(label.length<=180&&action.test(label)&&episode.test(label))return true;
+      // Episode pages (e.g. Meus Animes) show only a play overlay: a
+      // visible play control over a large player area, no episode label.
+      const hint=((button.id||'')+' '+(typeof button.className==='string'?button.className:'')).toLowerCase();
+      return pageEpisode&&/(?:^|[\s_-])(?:play|player-play|btn-play|video-play)(?:$|[\s_-])/.test(hint)&&
+        r.width>=40&&r.height>=40&&!!button.closest('[class*="player" i],[id*="player" i],[class*="video" i],section,article,main');
     });
     if(!target)return false;
     preflightDone=true;preflightAt=Date.now()+2200;
@@ -934,7 +947,11 @@ internal object BrowserMediaCapture {
     schedule();
   },true);
   ['loadedmetadata','durationchange','play','pause','timeupdate','emptied'].forEach(event=>document.addEventListener(event,schedule,true));
-  document.addEventListener('DOMContentLoaded',()=>{window.__reiScanPlayers();new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','href','download','type','label','value','class','style','data-src','data-url','data-file','data-video','data-source','data-hls','data-mpd','data-quality','data-res']});},{once:true});
+  document.addEventListener('DOMContentLoaded',()=>{window.__reiScanPlayers();
+    // Capture before play: on episode pages, mount the declared player
+    // once (playback guarded/paused in preflight) so the download badge
+    // appears without the visitor pressing play first.
+    if(window===window.top)[900,2400].forEach(delay=>setTimeout(()=>{try{prepare();preflight();scan();scanOptions(true);}catch(e){}},delay));new MutationObserver(schedule).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['src','href','download','type','label','value','class','style','data-src','data-url','data-file','data-video','data-source','data-hls','data-mpd','data-quality','data-res']});},{once:true});
   window.addEventListener('resize',schedule);window.addEventListener('scroll',schedule);
   if(parent!==window)parent.postMessage({type:'REI_FRAME_REQUEST'},'*');
 })();
