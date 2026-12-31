@@ -70,7 +70,11 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
 
-internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }
+internal val hiddenSettingsTargets: Set<SettingsTarget> =
+    SettingsTarget.entries.toSet() - SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }.toSet()
+
+internal fun findSettingsTargets(query: String): List<SettingsTarget> =
+    SettingsTarget.entries.filter { it !in hiddenSettingsTargets && it.matches(query) }
 
 internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
     SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets).filter { it.matches(query) }
