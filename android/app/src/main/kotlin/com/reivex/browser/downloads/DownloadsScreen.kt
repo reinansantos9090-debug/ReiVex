@@ -996,9 +996,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                     if (!groupMenu) onOpenSettings?.let { open ->
                         DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
-                            }
-                        },
-                    )
                     DropdownMenuItem(
                         text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
