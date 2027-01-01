@@ -408,11 +408,11 @@ private fun ReiVexShell(
             }
             val navigationColors = LocalReiVexMainNavigationColors.current ?: MaterialTheme.colorScheme
             val colors = NavigationBarItemDefaults.colors(
-                selectedIconColor = Color.White,
-                selectedTextColor = Color.White,
-                indicatorColor = Color.Transparent,
-                unselectedIconColor = Color(0xFFAAAAAA),
-                unselectedTextColor = Color(0xFFAAAAAA),
+                selectedIconColor = navigationColors.onSecondaryContainer,
+                selectedTextColor = navigationColors.onSurface,
+                indicatorColor = navigationColors.secondaryContainer,
+                unselectedIconColor = navigationColors.onSurfaceVariant,
+                unselectedTextColor = navigationColors.onSurfaceVariant,
             )
             // Keep the player composition alive when the host resizes into a PiP window.
             val latestBody by rememberUpdatedState(body)
@@ -426,11 +426,11 @@ private fun ReiVexShell(
                                 icon = { PrimaryRouteIcon(entry) },
                                 label = { PrimaryRouteLabel(entry, active == entry) },
                                 colors = NavigationRailItemDefaults.colors(
-                                    indicatorColor = Color.Transparent,
-                                    selectedIconColor = Color.White,
-                                    selectedTextColor = Color.White,
-                                    unselectedIconColor = Color(0xFFAAAAAA),
-                                    unselectedTextColor = Color(0xFFAAAAAA),
+                                    indicatorColor = navigationColors.secondaryContainer,
+                                    selectedIconColor = navigationColors.onSecondaryContainer,
+                                    selectedTextColor = navigationColors.onSurface,
+                                    unselectedIconColor = navigationColors.onSurfaceVariant,
+                                    unselectedTextColor = navigationColors.onSurfaceVariant,
                                 ),
                             )
                         }
@@ -444,7 +444,7 @@ private fun ReiVexShell(
                     if (!videoPresentation && destination != Destination.BACKUP) {
                         NavigationBar(
                             modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
-                            containerColor = Color(0xFF141419),
+                            containerColor = navigationColors.surfaceContainer,
                             tonalElevation = 0.dp,
                             windowInsets = WindowInsets(0, 0, 0, 0),
                         ) {
