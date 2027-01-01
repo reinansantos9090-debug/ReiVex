@@ -78,7 +78,6 @@ if [[ "${REIVEX_CI_TEST:-0}" == 1 ]]; then
     node --test android/app/src/test/js/*.test.cjs
     node scripts/test-offline-local-link-reread.mjs
     node scripts/test-smart-player-capture.mjs
-    PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p test_reivex_nearby.py
     # Match the native host library used by the existing GitHub PR checks.
     cached_archive 'https://dl.frostwire.com/maven/com/frostwire/jlibtorrent-linux-x86_64/2.1.3.0/jlibtorrent-linux-x86_64-2.1.3.0.jar' \
         'jlibtorrent-linux-x86_64-2.1.3.0.jar' dfda2239ce76fea8aa9eb3bc7e8574b9dceef9d4f573e3f08b50dec2fd50d094

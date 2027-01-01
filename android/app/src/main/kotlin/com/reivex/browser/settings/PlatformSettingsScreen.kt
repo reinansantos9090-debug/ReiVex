@@ -9,6 +9,8 @@ import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.downloads.DownloadsActivity
 import com.reivex.browser.torrentsearch.TorrentSearchScreen
 import com.reivex.browser.torrent.TorrentActivity
+import com.reivex.browser.proxy.DownloadProxySettingsScreen
+import com.reivex.browser.downloads.DownloadAdvancedScreen
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -371,10 +373,10 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
                     SettingsTarget.CUSTOM_CATEGORIES -> com.reivex.browser.downloads.DownloadCustomCategorySettings(::back)
                     SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
-                    SettingsTarget.DOWNLOAD_PROXY -> Unit
+                    SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
-                    SettingsTarget.ADVANCED -> Unit
+                    SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) { target = SettingsTarget.ADS }
                     SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
                     SettingsTarget.PASSWORD_GENERATOR -> Unit
                     SettingsTarget.ABOUT -> AboutSettings(::back)

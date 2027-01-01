@@ -44,7 +44,7 @@ abstract class ReiVexQuickSettingsTile : TileService() {
         // preferences can never supply arbitrary components or URLs.
         val action = availableActions[QuickSettingsTilePreferences.actionId(this, slot)]
             ?: availableActions.getValue(QuickSettingsTilePreferences.defaultActionFor(slot))
-        val intent = Intent(this, action.second).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val intent = Intent(this, action.second).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val launch = Runnable {
             if (Build.VERSION.SDK_INT >= 34) {
                 val pendingIntent = PendingIntent.getActivity(

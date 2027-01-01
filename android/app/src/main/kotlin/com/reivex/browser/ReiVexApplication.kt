@@ -64,6 +64,9 @@ class ReiVexApplication : Application() {
                         Log.w("ReiVex", "Cancelled download cleanup was deferred", error)
                     }
                 }
+                runCatching {
+                    com.reivex.browser.downloads.OrphanPartSweep.sweep(downloads.directory, downloads.allDownloadIds(), minAgeMs = 86_400_000L, dryRun = false)
+                }.onFailure { Log.w("ReiVex", "Orphan partial sweep was deferred", it) }
                 val initialSnapshot = downloads.all()
                 DownloadSnapshots.items.value = initialSnapshot
                 DownloadProgressWidgets.onQueueRead(this@ReiVexApplication, success = true)

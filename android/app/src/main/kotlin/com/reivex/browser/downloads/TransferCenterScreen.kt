@@ -382,7 +382,7 @@ internal fun TransferCenterScreen(
             retryClock = System.currentTimeMillis()
         }
     }
-    var filter by rememberSaveable { mutableStateOf<TransferBucket?>(null) }
+    var filter by rememberSaveable(stateSaver = com.reivex.browser.ui.components.nullableEnumNameSaver<TransferBucket>()) { mutableStateOf<TransferBucket?>(null) }
     var loadVersion by remember { mutableIntStateOf(0) }
     var loaded by remember { mutableStateOf(false) }
     var loading by remember { mutableStateOf(true) }

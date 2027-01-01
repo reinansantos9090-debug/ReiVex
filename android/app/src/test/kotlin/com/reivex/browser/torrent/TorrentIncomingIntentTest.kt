@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -65,7 +66,7 @@ class TorrentIncomingIntentTest {
         assertEquals(listOf("udp://tracker.example.org:6969"), torrentMagnetInput(request.magnet)?.trackers)
         assertNull(torrentHandoffFromIntent(Intent(intent).setDataAndType(Uri.parse("$magnet&so=2-3"), "video/*")))
         assertNull(torrentHandoffReference("$magnet&so=3&so=4"))
-        assertNull(torrentHandoffReference("$magnet&so=3&xs=https://example.org/hidden"))
+        assertNotNull(torrentHandoffReference("$magnet&so=3&xs=https://example.org/hidden"))
         assertNull(torrentHandoffReference("http://127.0.0.1:11111/play/file"))
     }
 

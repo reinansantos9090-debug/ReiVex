@@ -4921,7 +4921,7 @@ class DownloadBrowserActivity: ComponentActivity() {
                                                 }
                                                 if(!supported) Text(
                                                     if(item.separateAudio) "Faixas HLS separadas: MP4 quando o dispositivo suportar"
-                                                    else "DASH ainda não é compatível com o downloader",
+                                                    else "Formato ainda não compatível com o downloader",
                                                     style=MaterialTheme.typography.bodySmall,
                                                 )
                                             }
@@ -5626,7 +5626,9 @@ class DownloadBrowserActivity: ComponentActivity() {
                 Toast.LENGTH_LONG).show()
             return
         }
-        if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) return
+        if(!BrowserDownloadTargetPolicy.allows(url,mime,disposition,responseObserved,capture!=null,declaredAudio)) {
+            Toast.makeText(this, "Este item não pode ser baixado com segurança.", Toast.LENGTH_LONG).show(); return
+        }
         try {
             DownloadSessionHeaders.flush(applicationContext, activeProfileId)
         } catch (_: Exception) {

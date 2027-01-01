@@ -56,8 +56,8 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     )),
     DOWNLOADS("Downloads e torrents", "Conexões, filas, rede e automação", listOf(
         section("Fila e conexões", SettingsTarget.QUEUE, SettingsTarget.STATS),
-        section("Rede e limites", SettingsTarget.NETWORK),
-        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.SMART, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
+        section("Rede e limites", SettingsTarget.NETWORK, SettingsTarget.DOWNLOAD_PROXY),
+        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.SMART, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH, SettingsTarget.ADVANCED),
     )),
     BROWSER("Navegador", "Perfis, sites e privacidade", listOf(
         section("Navegação", SettingsTarget.SITE_DISPLAY),
