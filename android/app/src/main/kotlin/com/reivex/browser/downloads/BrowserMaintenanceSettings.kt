@@ -1,6 +1,8 @@
 package com.reivex.browser.downloads
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -36,8 +38,8 @@ internal fun BrowserMaintenanceAppearanceSettings() {
     val prefs = remember(app) { BrowserMaintenancePreferences(app) }
     var landscape by remember(prefs) { mutableStateOf(prefs.landscapeFullscreen()) }
     var folders by remember(prefs) { mutableStateOf(prefs.favoriteFoldersFirst()) }
-    val legacy = LocalReiVexLegacyBrowserChrome.current
-    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
+    val legacy = false
+    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     SettingsSectionLabel(stringResource(R.string.browser35_behavior))
     ListItem(
         headlineContent = { Text(stringResource(R.string.browser35_landscape)) },
@@ -45,7 +47,7 @@ internal fun BrowserMaintenanceAppearanceSettings() {
         leadingContent = if (legacy) null else ({ Icon(Icons.Outlined.StayCurrentLandscape, null) }),
         trailingContent = { SettingsSwitch(checked = landscape, onCheckedChange = null) },
         colors = colors,
-        modifier = Modifier.fillMaxWidth().toggleable(value = landscape, role = Role.Switch) {
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(value = landscape, role = Role.Switch) {
             prefs.setLandscapeFullscreen(it)
             landscape = it
         },
@@ -56,7 +58,7 @@ internal fun BrowserMaintenanceAppearanceSettings() {
         leadingContent = if (legacy) null else ({ Icon(Icons.Outlined.Folder, null) }),
         trailingContent = { SettingsSwitch(checked = folders, onCheckedChange = null) },
         colors = colors,
-        modifier = Modifier.fillMaxWidth().toggleable(value = folders, role = Role.Switch) {
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(value = folders, role = Role.Switch) {
             prefs.setFavoriteFoldersFirst(it)
             folders = it
         },
@@ -79,8 +81,8 @@ internal fun BrowserFilterAutoUpdateSettings(manualBusy: Boolean) {
     var choosing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf(false) }
-    val legacy = LocalReiVexLegacyBrowserChrome.current
-    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
+    val legacy = false
+    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     val time = System.currentTimeMillis()
     val newest = report.sourceStamps.filter { it in 1..time }.maxOrNull()
     val date = remember(newest) {
@@ -96,7 +98,7 @@ internal fun BrowserFilterAutoUpdateSettings(manualBusy: Boolean) {
         },
         leadingContent = if (legacy) null else ({ Icon(Icons.Outlined.Update, null) }),
         colors = colors,
-        modifier = Modifier.fillMaxWidth().clickable(enabled = !manualBusy && !saving) { choosing = true },
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(enabled = !manualBusy && !saving) { choosing = true },
     )
     val recentAttempt = report.lastAttempt
     if (report.sourceCount > 0) {
@@ -131,8 +133,8 @@ internal fun BrowserFilterAutoUpdateSettings(manualBusy: Boolean) {
                     ListItem(
                         headlineContent = { Text(updateIntervalLabel(days)) },
                         leadingContent = { RadioButton(selected, onClick = null, enabled = !saving) },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                        modifier = Modifier.fillMaxWidth().selectable(selected, enabled = !saving, role = Role.RadioButton) {
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(selected, enabled = !saving, role = Role.RadioButton) {
                             scope.launch(start = CoroutineStart.UNDISPATCHED) {
                                 saving = true
                                 error = false
