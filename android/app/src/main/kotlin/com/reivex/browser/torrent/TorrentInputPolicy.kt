@@ -64,7 +64,10 @@ internal fun torrentMagnetInput(input: String): TorrentMagnetInput? = runCatchin
         }
     }.toSet()
     if (hashes.isEmpty() || hashes.groupingBy { it.algorithm }.eachCount().values.any { it > 1 }) return null
-    TorrentMagnetInput(hashes,raw,trackers)
+    // Web-seed params (ws/as/xs) are common and harmless once stripped:
+    // accept the magnet but never forward them to the native engine.
+    val clean = "magnet:?" + fields.filterIndexed { i, _ -> parameters[i].first !in setOf("ws", "as", "xs") }.joinToString("&")
+    TorrentMagnetInput(hashes,clean,trackers)
 }.getOrNull()
 
 /** Previews do not join LAN discovery or add other trackers before knowing privacy. */

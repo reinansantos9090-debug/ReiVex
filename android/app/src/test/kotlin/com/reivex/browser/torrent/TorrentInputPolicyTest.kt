@@ -27,11 +27,16 @@ class TorrentInputPolicyTest {
 
     @Test fun rejectsAlternateFetchPathsBeforeTheNativeEngineSeesThem() {
         val magnet = "magnet:?xt=urn:btih:${"a".repeat(40)}"
-        for (parameter in listOf("ws", "xs", "as", "x.pe", "x.gt", "so", "WS", "x%2epe")) {
+        for (parameter in listOf("x.pe", "x.gt", "so", "x%2epe")) {
             assertNull(torrentMagnetInput("$magnet&$parameter=https%3A%2F%2Ftracker.invalid%2Ffile"))
         }
         assertNull(torrentMagnetInput("$magnet&tr=wss%3A%2F%2Ftracker.invalid%2Fannounce"))
         assertNull(torrentMagnetInput("$magnet&tr=https%3A%2F%2Fuser%40tracker.invalid"))
+        for (parameter in listOf("ws", "xs", "as", "WS")) {
+            val cleaned = torrentMagnetInput("$magnet&$parameter=https%3A%2F%2Ftracker.invalid%2Ffile")
+            assertNotNull(cleaned)
+            assertTrue(cleaned!!.source.contains(parameter, ignoreCase = true).not())
+        }
         assertNotNull(torrentMagnetInput("$magnet&tr=udp%3A%2F%2Ftracker.invalid%3A80%2Fannounce"))
     }
 
