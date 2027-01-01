@@ -68,6 +68,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -354,7 +357,11 @@ private fun ReiVexShell(
     BackHandler(enabled = destination != Destination.DOWNLOADS, onBack = ::goBack)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // Bottom inset belongs to the NavigationBar itself so its container
+        // reaches the screen edge instead of looking cut above the gesture bar.
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.End)
+        )) {
             val rail = maxWidth >= 720.dp
             val labels = maxWidth >= 360.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
             val active = selectedPrimaryRoute(destination, toolParent)
@@ -420,13 +427,14 @@ private fun ReiVexShell(
                         primaryRoutes.forEach { entry ->
                             NavigationRailItem(
                                 selected = active == entry, onClick = { route(entry) },
-                                icon = { Icon(entry.icon, contentDescription = null) },
-                                label = { PrimaryRouteLabel(entry) },
+                                icon = { PrimaryRouteIcon(entry) },
+                                label = { PrimaryRouteLabel(entry, active == entry) },
                                 colors = NavigationRailItemDefaults.colors(
                                     indicatorColor = navigationColors.secondaryContainer,
                                     selectedIconColor = navigationColors.onSecondaryContainer,
                                     selectedTextColor = navigationColors.onSurface,
                                     unselectedIconColor = navigationColors.onSurfaceVariant,
+                                    unselectedTextColor = navigationColors.onSurfaceVariant,
                                 ),
                             )
                         }
@@ -439,16 +447,16 @@ private fun ReiVexShell(
                     // Keep editors/scanners focused, especially while the keyboard is open.
                     if (!videoPresentation && destination != Destination.BACKUP) {
                         NavigationBar(
-                            modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
+                            modifier = Modifier.heightIn(min = 80.dp),
                             containerColor = navigationColors.surfaceContainer,
                             tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            windowInsets = WindowInsets.navigationBars,
                         ) {
                             primaryRoutes.forEach { entry ->
                                 NavigationBarItem(
                                     selected = active == entry, onClick = { route(entry) },
-                                    icon = { Icon(entry.icon, contentDescription = if (labels) null else entry.label) },
-                                    label = if (labels) ({ PrimaryRouteLabel(entry) }) else null,
+                                    icon = { PrimaryRouteIcon(entry) },
+                                    label = if (labels) ({ PrimaryRouteLabel(entry, active == entry) }) else null,
                                     colors = colors,
                                 )
                             }
@@ -460,9 +468,24 @@ private fun ReiVexShell(
     }
 }
 
+private val Destination.emoji: String
+    get() = when (this) {
+        Destination.BROWSER -> "🌐"
+        Destination.DOWNLOADS -> "⬇️"
+        Destination.FILES -> "📁"
+        Destination.SETTINGS -> "⚙️"
+        else -> "•"
+    }
+
 @Composable
-private fun PrimaryRouteLabel(entry: Destination) {
-    Text(entry.label, style = MaterialTheme.typography.labelMedium,
+private fun PrimaryRouteIcon(entry: Destination) {
+    Text(entry.emoji, fontSize = 20.sp, lineHeight = 24.sp, fontFamily = FontFamily.SansSerif)
+}
+
+@Composable
+private fun PrimaryRouteLabel(entry: Destination, selected: Boolean = false) {
+    Text(entry.label, fontSize = 12.sp, lineHeight = 16.sp, fontFamily = FontFamily.SansSerif,
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 

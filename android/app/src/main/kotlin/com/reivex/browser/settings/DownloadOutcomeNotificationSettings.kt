@@ -135,7 +135,7 @@ private fun DownloadAlertControls(
     val context = LocalContext.current
     val personalized = remember(event, revision) { DownloadAlertCustomization.hasProfile(context, event) }
     SettingsFlatRow(Icons.Rounded.Tune, "Personalizar: ${event.label}",
-        if (personalized) "Configuração personalizada" else "Toque, padrão de vibração e opções de alerta", onAdvanced)
+        if (personalized) "Configuração personalizada" else "Toque, padrão de vibração e opções de alerta", onClick = onAdvanced)
     if (Build.VERSION.SDK_INT >= 26) {
         SettingsFlatRow(icon, "Som e vibração no Android: ${event.label}") {
             open {

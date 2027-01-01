@@ -8,6 +8,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -536,7 +538,8 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
                         trailingContent = {
                             TextButton(onClick = { saveDomainRules(domainRules - host) }, enabled = enabled) { Text("Remover") }
                         },
-                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        modifier = Modifier.clip(RoundedCornerShape(16.dp)),
                     )
                 }
                 Text("As regras são locais e não guardam URLs. Alterações entram em vigor quando não houver mais downloads ativos.",
@@ -588,16 +591,16 @@ private fun DownloadConditionSwitch(
     enabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    if (LocalReiVexLegacyBrowserChrome.current) {
+    if (false) {
         ListItem(
             headlineContent = { Text(title) },
             supportingContent = { Text(explanation) },
             leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.onSurface) },
             trailingContent = { SettingsSwitch(checked = checked, onCheckedChange = null, enabled = enabled) },
-            modifier = Modifier.fillMaxWidth().toggleable(
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(
                 value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange,
             ),
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         )
         return
     }
@@ -606,7 +609,7 @@ private fun DownloadConditionSwitch(
 
 @Composable
 private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled: Boolean, onClick: () -> Unit) {
-    if (LocalReiVexLegacyBrowserChrome.current) {
+    if (false) {
         ListItem(
             headlineContent = { Text(value.name) },
             supportingContent = {
@@ -615,8 +618,8 @@ private fun DownloadSettingRow(value: DownloadChoice, current: String?, enabled:
             },
             leadingContent = { Icon(value.icon, null, tint = MaterialTheme.colorScheme.onSurface) },
             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurface) },
-            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-            modifier = Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         )
         return
     }
@@ -771,7 +774,7 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
     // The browser checks the effective ad mode when it resumes. Let the
     // preference write finish first so that a rapid Back can't race that check.
     BackHandler(enabled = saving) { }
-    val legacy = LocalReiVexLegacyBrowserChrome.current
+    val legacy = false
     DownloadSettingsLayout(DownloadSettingsPage.BROWSER, { if (!saving) onBack() }, saving || refreshing, error) {
         SettingsSectionLabel("Nível de proteção", "Se o modo mudar, recarregue a página aberta.")
         Column(Modifier.fillMaxWidth().selectableGroup()) {
@@ -791,8 +794,8 @@ private fun BrowserFilterSettings(onBack: () -> Unit) {
                     trailingContent = if (legacy) null else ({
                         RadioButton(selected = active, onClick = null, enabled = loaded && !saving)
                     }),
-                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background),
-                    modifier = Modifier.fillMaxWidth().selectable(
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(
                         selected = active, enabled = loaded && !saving, role = Role.RadioButton,
                     ) {
                         if (!active) scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -864,7 +867,7 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         OutlinedTextField(url, { url = it }, label = { Text("Link do arquivo") },
-            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            enabled = !busy, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)), singleLine = true)
         OutlinedButton(enabled = !busy && url.isNotBlank(), onClick = {
             val address = url.trim()
             scope.launch(start = CoroutineStart.UNDISPATCHED) {
@@ -887,14 +890,14 @@ private fun LinkProfileSettings(onBack: () -> Unit) {
         }) { Text("Carregar opções do link") }
         SettingsSectionLabel("Credenciais HTTP")
         OutlinedTextField(user, { user = it }, label = { Text("Usuário HTTP Basic") },
-            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            enabled = !busy, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)), singleLine = true)
         OutlinedTextField(password, { password = it }, label = { Text("Senha") },
-            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)), singleLine = true)
         SettingsSectionLabel("Cabeçalhos da sessão")
         OutlinedTextField(cookie, { cookie = it }, label = { Text("Cookie da sessão") },
-            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(), singleLine = true)
+            enabled = !busy, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)), singleLine = true)
         OutlinedTextField(referer, { referer = it }, label = { Text("Referer, se exigido") },
-            enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true)
+            enabled = !busy, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)), singleLine = true)
         TextButton(enabled = !busy, onClick = { user = ""; password = ""; cookie = ""; referer = "" }) {
             Text("Limpar campos")
         }

@@ -8,6 +8,8 @@ import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -61,8 +63,8 @@ internal fun BrowserAppearanceSettings(
     val darkeningPolicy = remember(context, darkening) { BrowserPageDarkening.inspect(context, darkening) }
     val darkeningAvailable = darkeningPolicy.availability == BrowserPageDarkening.Availability.AVAILABLE &&
         darkeningPolicy.webViewThemeIsDark == true
-    val legacy = LocalReiVexLegacyBrowserChrome.current
-    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.background)
+    val legacy = false
+    val colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
         SettingsHeader("Visualização de sites", onBack = onBack)
         Text(
@@ -70,7 +72,7 @@ internal fun BrowserAppearanceSettings(
             style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         )
         Column(
-            Modifier.weight(1f).widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+            Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -80,7 +82,7 @@ internal fun BrowserAppearanceSettings(
                 leadingContent = if (legacy) null else ({ Icon(Icons.Rounded.DesktopWindows, contentDescription = null) }),
                 supportingContent = { Text("Vale para novas guias normais. Você pode trocar a versão no menu de cada guia.") },
                 trailingContent = { SettingsSwitch(checked = desktop, onCheckedChange = null) },
-                modifier = Modifier.fillMaxWidth().toggleable(value = desktop, role = Role.Switch) { enabled ->
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(value = desktop, role = Role.Switch) { enabled ->
                     preferences.edit().putBoolean(BROWSER_DESKTOP_DEFAULT, enabled).apply()
                     desktop = enabled
                     onChanged(desktop, textScale)
@@ -94,7 +96,7 @@ internal fun BrowserAppearanceSettings(
                         val selection = if (customAgent == null) "Padrão" else "Personalizado"
                         Text("$selection · Perfil: ${agentProfile.label}")
                     },
-                    modifier = Modifier.fillMaxWidth().clickable { editAgent = true },
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { editAgent = true },
                     colors = colors,
                 )
             }
@@ -113,7 +115,7 @@ internal fun BrowserAppearanceSettings(
                     })
                 },
                 trailingContent = { SettingsSwitch(checked = darkeningChecked, onCheckedChange = null) },
-                modifier = Modifier.fillMaxWidth().toggleable(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).toggleable(
                     value = darkeningChecked, role = Role.Switch, enabled = canToggleDarkening,
                 ) { enabled ->
                     darkening = if (enabled) BrowserPageDarkening.Mode.ALLOW_ALGORITHMIC_DARKENING
@@ -131,7 +133,7 @@ internal fun BrowserAppearanceSettings(
                     ListItem(
                         headlineContent = { Text(if (scale == 100) "100% (padrão)" else "$scale%") },
                         leadingContent = { RadioButton(selected = selected, onClick = null) },
-                        modifier = Modifier.fillMaxWidth().selectable(selected = selected, role = Role.RadioButton) {
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).selectable(selected = selected, role = Role.RadioButton) {
                             if (!selected) {
                                 preferences.edit().putString(BROWSER_TEXT_SCALE, scale.toString()).apply()
                                 textScale = scale
@@ -189,7 +191,7 @@ private fun BrowserUserAgentDialog(
                         draft = it.take(BrowserCustomUserAgent.MAX_LENGTH + 1)
                         failedSave = false
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)),
                     label = { Text("Identificação personalizada") },
                     minLines = 2,
                     maxLines = 4,

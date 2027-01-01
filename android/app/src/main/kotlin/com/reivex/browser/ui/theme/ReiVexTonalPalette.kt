@@ -13,7 +13,7 @@ import androidx.core.graphics.ColorUtils
 
 // Platform Monet on supported devices; an independently specified green-tonal
 // fallback gives older devices the same role hierarchy, not a black canvas.
-internal const val TONAL_DARK_BACKGROUND = 0xFF131315.toInt()
+internal const val TONAL_DARK_BACKGROUND = 0xFF0F0F12.toInt()
 internal const val TONAL_LIGHT_BACKGROUND = 0xFFFCF9F2.toInt()
 
 private val LightTones = lightColorScheme(
@@ -44,12 +44,12 @@ private val DarkTones = darkColorScheme(
     tertiaryContainer = Color(0xFF1F4D4E), onTertiaryContainer = Color(0xFFBAEAEB),
     background = Color(TONAL_DARK_BACKGROUND), onBackground = Color(0xFFE3E2E6),
     surface = Color(TONAL_DARK_BACKGROUND), onSurface = Color(0xFFE3E2E6),
-    surfaceVariant = Color(0xFF44464F), onSurfaceVariant = Color(0xFFC5C5D0),
-    surfaceDim = Color(TONAL_DARK_BACKGROUND), surfaceBright = Color(0xFF363E34),
-    surfaceContainerLowest = Color(0xFF0D140C), surfaceContainerLow = Color(0xFF192218),
-    surfaceContainer = Color(0xFF1D271B), surfaceContainerHigh = Color(0xFF283226),
-    surfaceContainerHighest = Color(0xFF333D31),
-    outline = Color(0xFF929098), outlineVariant = Color(0xFF44464F),
+    surfaceVariant = Color(0xFF1A1A20), onSurfaceVariant = Color(0xFFC5C5D0),
+    surfaceDim = Color(TONAL_DARK_BACKGROUND), surfaceBright = Color(0xFF20202A),
+    surfaceContainerLowest = Color(TONAL_DARK_BACKGROUND), surfaceContainerLow = Color(0xFF141419),
+    surfaceContainer = Color(0xFF1A1A20), surfaceContainerHigh = Color(0xFF20202A),
+    surfaceContainerHighest = Color(0xFF262633),
+    outline = Color(0xFF929098), outlineVariant = Color(0xFF2A2A35),
     inverseSurface = Color(0xFFE3E2E6), inverseOnSurface = Color(0xFF2D342B),
     inversePrimary = Color(0xFF38682C),
 )
@@ -103,16 +103,21 @@ private fun tonalCanvasRoles(scheme: ColorScheme, dark: Boolean, fixedPalette: B
     val lab = DoubleArray(3)
     ColorUtils.colorToLAB(scheme.surface.toArgb(), lab)
     fun tone(lightness: Double): Color = Color(ColorUtils.LABToColor(lightness, lab[1], lab[2]))
-    val canvas = if (fixedPalette) scheme.background else tone(if (dark) 6.0 else 98.0)
+    // Dark canvas/cards match the approved Arquivos mockup on every screen;
+    // dynamic colors may still tint accents, never the dark background.
+    val canvas = if (dark) Color(TONAL_DARK_BACKGROUND)
+        else if (fixedPalette) scheme.background else tone(98.0)
     return scheme.copy(
         background = canvas,
         surface = canvas,
-        surfaceBright = if (dark) tone(24.0) else canvas,
+        surfaceVariant = if (dark) Color(0xFF1A1A20) else scheme.surfaceVariant,
+        surfaceBright = if (dark) Color(0xFF20202A) else canvas,
         surfaceDim = if (dark) canvas else tone(87.0),
-        surfaceContainerLowest = if (dark) tone(4.0) else Color.White,
-        surfaceContainerLow = tone(if (dark) 10.0 else 96.0),
-        surfaceContainer = tone(if (dark) 12.0 else 94.0),
-        surfaceContainerHigh = tone(if (dark) 17.0 else 92.0),
-        surfaceContainerHighest = tone(if (dark) 22.0 else 90.0),
+        surfaceContainerLowest = if (dark) canvas else Color.White,
+        surfaceContainerLow = if (dark) Color(0xFF141419) else tone(96.0),
+        surfaceContainer = if (dark) Color(0xFF1A1A20) else tone(94.0),
+        surfaceContainerHigh = if (dark) Color(0xFF20202A) else tone(92.0),
+        surfaceContainerHighest = if (dark) Color(0xFF262633) else tone(90.0),
+        outlineVariant = if (dark) Color(0xFF2A2A35) else scheme.outlineVariant,
     )
 }
