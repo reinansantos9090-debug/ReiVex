@@ -74,7 +74,7 @@ internal fun StorageDuplicateReviewScreen(records: List<DownloadItem>, onBack: (
     }
 
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Arquivos duplicados", "Downloads locais registrados", onBack)
+        com.reivex.browser.settings.SettingsHeader("Arquivos duplicados", "Downloads locais registrados", onBack)
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Compara o conteúdo de até 120 downloads concluídos, com limite de 512 MiB de leitura e 15 segundos.")
             if (scanJob == null) {
