@@ -41,7 +41,7 @@ import com.reivex.browser.ui.theme.ReiVexTokens
 /** Use the installed theme, including its contrast-aware Material roles. */
 @Composable
 internal fun ReiVexSettingsStyle(content: @Composable () -> Unit) {
-    if (LocalReiVexLegacyBrowserChrome.current) LegacyBrowserSettingsStyle(content) else content()
+    content()
 }
 
 /**
@@ -52,10 +52,6 @@ internal fun ReiVexSettingsStyle(content: @Composable () -> Unit) {
  */
 @Composable
 internal fun SettingsCard(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    if (LocalReiVexLegacyBrowserChrome.current) {
-        content()
-        return
-    }
     Box(
         modifier.fillMaxWidth().padding(vertical = 6.dp)
             .clip(RoundedCornerShape(16.dp))
@@ -70,10 +66,6 @@ internal fun SettingsSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    if (LocalReiVexLegacyBrowserChrome.current) {
-        LegacyBrowserSettingsSwitch(checked, onCheckedChange, modifier, enabled)
-        return
-    }
     Switch(
         checked = checked, onCheckedChange = onCheckedChange, modifier = modifier, enabled = enabled,
         thumbContent = if (checked) ({
@@ -102,7 +94,7 @@ internal fun SettingsIconToggleRow(
     icon: ImageVector?,
     onChange: (Boolean) -> Unit,
 ) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current
+    val legacy = false
     val iconColor = settingsLeadingIconColor(enabled)
     val color = MaterialTheme.colorScheme.onBackground.let {
         if (enabled) it else it.copy(alpha = 0.62f)
@@ -150,7 +142,7 @@ internal fun SettingsRadioRow(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current
+    val legacy = false
     SettingsCard {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -188,10 +180,6 @@ internal fun SettingsHeader(
     compact: Boolean = false,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    if (LocalReiVexLegacyBrowserChrome.current) {
-        LegacyBrowserSettingsHeader(title, subtitle, onBack, compact, actions)
-        return
-    }
     if (compact) {
         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
@@ -229,7 +217,7 @@ internal fun SettingsHeader(
 
 @Composable
 internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modifier: Modifier = Modifier) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current
+    val legacy = false || LocalReiVexOriginalPlayerChrome.current
     Column(modifier.fillMaxWidth().padding(
         start = if (legacy) 16.dp else 4.dp, end = if (legacy) 16.dp else 4.dp,
         top = 20.dp, bottom = 8.dp,
@@ -237,7 +225,7 @@ internal fun SettingsSectionLabel(title: String, subtitle: String? = null, modif
         Text(title, style = if (legacy) MaterialTheme.typography.labelLarge else vexSectionTitleStyle(),
             fontFamily = if (legacy) null else FontFamily.SansSerif,
             fontWeight = if (legacy) null else FontWeight.Bold,
-            color = if (LocalReiVexLegacyBrowserChrome.current) settingsSectionAccent() else MaterialTheme.colorScheme.onBackground,
+            color = MaterialTheme.colorScheme.onBackground,
             modifier = Modifier.semantics { heading() })
         if (!subtitle.isNullOrBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
@@ -275,7 +263,7 @@ private fun SettingsListRow(
     emoji: String?,
     onClick: (() -> Unit)?,
 ) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current
+    val legacy = false
     val colors = MaterialTheme.colorScheme
     val contentColor = if (enabled) colors.onBackground else colors.onBackground.copy(alpha = 0.62f)
     val iconColor = if (category && enabled) colors.primary else settingsLeadingIconColor(enabled)
@@ -330,9 +318,7 @@ private fun SettingsListRow(
 private fun settingsLeadingIconColor(enabled: Boolean): Color {
     val colors = MaterialTheme.colorScheme
     if (!enabled) return colors.onBackground.copy(alpha = 0.62f)
-    return if (LocalReiVexLegacyBrowserChrome.current || LocalReiVexOriginalPlayerChrome.current ||
-        LocalVexMonochromeSettings.current
-    ) colors.onBackground else colors.primary
+return colors.primary
 }
 
 // Browser-only copies of the pre-Seal settings treatment; no shared defaults leak into it.
