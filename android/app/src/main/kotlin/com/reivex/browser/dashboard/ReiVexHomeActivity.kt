@@ -357,7 +357,11 @@ private fun ReiVexShell(
     BackHandler(enabled = destination != Destination.DOWNLOADS, onBack = ::goBack)
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
+        // Bottom inset belongs to the NavigationBar itself so its container
+        // reaches the screen edge instead of looking cut above the gesture bar.
+        BoxWithConstraints(Modifier.fillMaxSize().windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Start + WindowInsetsSides.End)
+        )) {
             val rail = maxWidth >= 720.dp
             val labels = maxWidth >= 360.dp && androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
             val active = selectedPrimaryRoute(destination, toolParent)
@@ -443,10 +447,10 @@ private fun ReiVexShell(
                     // Keep editors/scanners focused, especially while the keyboard is open.
                     if (!videoPresentation && destination != Destination.BACKUP) {
                         NavigationBar(
-                            modifier = Modifier.heightIn(min = ReiVexTokens.Dimensions.bottomNavigationMinHeight),
+                            modifier = Modifier.heightIn(min = 80.dp),
                             containerColor = navigationColors.surfaceContainer,
                             tonalElevation = 0.dp,
-                            windowInsets = WindowInsets(0, 0, 0, 0),
+                            windowInsets = WindowInsets.navigationBars,
                         ) {
                             primaryRoutes.forEach { entry ->
                                 NavigationBarItem(
@@ -475,12 +479,12 @@ private val Destination.emoji: String
 
 @Composable
 private fun PrimaryRouteIcon(entry: Destination) {
-    Text(entry.emoji, fontSize = 20.sp, fontFamily = FontFamily.SansSerif)
+    Text(entry.emoji, fontSize = 20.sp, lineHeight = 24.sp, fontFamily = FontFamily.SansSerif)
 }
 
 @Composable
 private fun PrimaryRouteLabel(entry: Destination, selected: Boolean = false) {
-    Text(entry.label, fontSize = 12.sp, fontFamily = FontFamily.SansSerif,
+    Text(entry.label, fontSize = 12.sp, lineHeight = 16.sp, fontFamily = FontFamily.SansSerif,
         fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
