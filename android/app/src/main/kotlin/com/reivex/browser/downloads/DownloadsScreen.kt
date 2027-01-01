@@ -1636,14 +1636,14 @@ private fun FileLibraryCategoryGrid(
                         onClick = { onSelect(category) },
                         modifier = Modifier.weight(1f).heightIn(min = 104.dp),
                         shape = RoundedCornerShape(20.dp),
-                        color = Color(0xFF1A1A20),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                     ) {
                         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(category.emoji, fontSize = 22.sp, fontFamily = FontFamily.SansSerif)
-                            Text(category.label, color = Color.White, fontSize = 17.sp,
+                            Text(category.label, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp,
                                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
                             Text(if (count == 1) "1 arquivo" else "$count arquivos",
-                                color = Color(0xFF999999), fontSize = 13.sp, fontFamily = FontFamily.SansSerif)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, fontFamily = FontFamily.SansSerif)
                         }
                     }
                 }
@@ -1657,21 +1657,21 @@ private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
     val context = LocalContext.current
     Box(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF2B3550), Color(0xFF1C2233))))
+            .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.secondaryContainer)))
             .padding(16.dp),
     ) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text("Armazenamento interno", color = Color(0xFFAAB3C5), fontSize = 13.sp,
+            Text("Armazenamento interno", color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.75f), fontSize = 13.sp,
                 fontFamily = FontFamily.SansSerif)
             val used = Formatter.formatFileSize(context, storage.usedBytes)
             val total = Formatter.formatFileSize(context, storage.totalBytes)
-            Text("$used / $total", color = Color.White, fontSize = 26.sp,
+            Text("$used / $total", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 26.sp,
                 fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
             Spacer(Modifier.height(4.dp))
             Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
-                .background(Color(0xFF333A4D))) {
+                .background(MaterialTheme.colorScheme.outlineVariant)) {
                 Box(Modifier.fillMaxWidth(storage.usedFraction.coerceIn(0f, 1f)).fillMaxHeight()
-                    .clip(RoundedCornerShape(99.dp)).background(Color(0xFF8AB4FF)))
+                    .clip(RoundedCornerShape(99.dp)).background(MaterialTheme.colorScheme.primary))
             }
         }
     }
@@ -2094,7 +2094,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     }
 
     Column(
-        Modifier.fillMaxSize().then(if (showGrid) Modifier.background(Color(0xFF0F0F12)) else Modifier),
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (showGrid) {
@@ -2103,18 +2103,18 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (onBack != null) IconButton(onClick = { goBack() }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = MaterialTheme.colorScheme.onBackground)
                 }
                 Text("Arquivos", modifier = Modifier.weight(1f).semantics { heading() },
-                    color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onBackground, fontSize = 22.sp, fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.SansSerif)
                 run {
                 IconButton(onClick = { searchAll = true }) {
-                    Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos", tint = Color.White)
+                    Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos", tint = MaterialTheme.colorScheme.onBackground)
                 }
                 Box {
                     IconButton(onClick = { filesMenuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos", tint = Color.White)
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos", tint = MaterialTheme.colorScheme.onBackground)
                     }
                     DropdownMenu(expanded = filesMenuOpen, onDismissRequest = { filesMenuOpen = false }) {
                         DropdownMenuItem(
@@ -2262,7 +2262,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     onClick = { fileManagerOpen = true },
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
-                    color = Color(0xFF1A1A20),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                 ) {
                     Row(
                         Modifier.fillMaxWidth().padding(16.dp),
@@ -2271,9 +2271,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                     ) {
                         Text("📁", fontSize = 20.sp, fontFamily = FontFamily.SansSerif)
                         Text("Gerenciador de arquivos", modifier = Modifier.weight(1f),
-                            color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.SansSerif)
-                        Text("›", color = Color(0xFF888888), fontSize = 20.sp,
+                        Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 20.sp,
                             fontFamily = FontFamily.SansSerif)
                     }
                 }
