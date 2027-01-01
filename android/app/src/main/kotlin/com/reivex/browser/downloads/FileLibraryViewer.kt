@@ -5,8 +5,6 @@ import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.media3.common.MediaItem
 import com.reivex.browser.medialibrary.archive.ArchiveLibraryPane
-import com.reivex.browser.medialibrary.music.MusicLibraryPane
-import com.reivex.browser.medialibrary.packages.ApkLibraryPane
 import com.reivex.browser.medialibrary.video.ReiVexPlayerContent
 import com.reivex.browser.medialibrary.video.createPlayerContentRequest
 import com.reivex.browser.medialibrary.video.LocalVideo
@@ -18,15 +16,8 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.media3.common.util.UnstableApi
-import com.reivex.browser.medialibrary.viewers.DocumentLibraryPane
-import com.reivex.browser.medialibrary.viewers.ImageLibraryPane
 
-internal val libraryToolCategories = setOf(
-    FileLibraryCategory.VIDEOS,
-    FileLibraryCategory.MUSIC,
-    FileLibraryCategory.IMAGES,
-    FileLibraryCategory.OTHER,
-)
+internal val libraryToolCategories = setOf(FileLibraryCategory.VIDEOS, FileLibraryCategory.OTHER)
 
 /** Dispatch only app-owned completed downloads, never a caller-supplied intent URI. */
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -63,10 +54,8 @@ internal fun LocalFileLibraryViewer(
                 }
             }
         }
-        FileLibraryCategory.MUSIC -> MusicLibraryPane(selected, files, onBack)
-        FileLibraryCategory.IMAGES -> ImageLibraryPane(selected, files, onBack)
-        FileLibraryCategory.DOCUMENTS -> DocumentLibraryPane(selected, files, onBack)
-        FileLibraryCategory.APKS -> ApkLibraryPane(selected, files, onBack)
+        FileLibraryCategory.MUSIC, FileLibraryCategory.IMAGES,
+        FileLibraryCategory.DOCUMENTS, FileLibraryCategory.APKS -> onBack()
         FileLibraryCategory.OTHER -> ArchiveLibraryPane(selected, files, onBack)
     }
 }

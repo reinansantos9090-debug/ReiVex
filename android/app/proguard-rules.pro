@@ -15,3 +15,15 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Tombstone workers scheduled by older versions must keep their FQCN.
+-keep class com.reivex.browser.feeds.FeedSyncWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class com.reivex.browser.updates.ReleaseCheckWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+-keep class com.reivex.browser.activity.monitoring.PublicGithubActivityWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
+
+# Saved-state enums are stored by name; keep class and constant names stable
+# across R8 builds so older bundles can never reference vanished names.
+-keep class com.reivex.browser.dashboard.Destination { *; }
+-keep class com.reivex.browser.settings.SettingsGroup { *; }
+-keep class com.reivex.browser.settings.SettingsTarget { *; }
+-keep class com.reivex.browser.settings.AboutPage { *; }

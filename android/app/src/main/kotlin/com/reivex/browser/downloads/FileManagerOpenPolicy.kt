@@ -3,7 +3,6 @@ package com.reivex.browser.downloads
 import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
-import com.reivex.browser.medialibrary.viewers.documentPreviewKind
 import java.util.Locale
 
 internal sealed interface FileManagerOpenRoute {
@@ -52,13 +51,13 @@ internal fun fileManagerOpenRoute(mime: String?, name: String): FileManagerOpenR
     val mimeSupported = when (mimeCategory) {
         FileLibraryCategory.VIDEOS, FileLibraryCategory.MUSIC -> true
         FileLibraryCategory.IMAGES -> normalizedMime != "image/svg+xml"
-        FileLibraryCategory.DOCUMENTS -> documentPreviewKind(name, normalizedMime) != null
+        FileLibraryCategory.DOCUMENTS -> false // Biblioteca de documentos removida: abre em outro app.
         else -> false
     }
     val extensionSupported = when (extensionCategory) {
         FileLibraryCategory.VIDEOS, FileLibraryCategory.MUSIC -> true
         FileLibraryCategory.IMAGES -> extension != "svg"
-        FileLibraryCategory.DOCUMENTS -> documentPreviewKind(name, null) != null
+        FileLibraryCategory.DOCUMENTS -> false
         else -> false
     }
 

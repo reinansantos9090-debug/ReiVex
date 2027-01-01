@@ -38,6 +38,8 @@ internal enum class SettingsTarget(val title: String, val description: String, p
     SPACE("Espaço do ReiVex", "Aplicativo, dados e cache", "Espaço do ReiVex Aplicativo, dados locais, cache e downloads. downloads espaço volume armazenamento arquivos ícones navegador"),
     CLEANUP("Limpeza", "Limpar itens locais", "Limpar itens locais Remova os ícones de sites guardados neste aparelho. ícones de sites guardados limpeza cache armazenamento"),
     TRANSFER_BACKUP("Backup da transferência", "Preferências e tarefas públicas", "Backup da transferência Exporte ou restaure as preferências de download e tarefas públicas protegidas por senha. fila tarefas senha exporte restaure preferências conexões partes limites tentativas exportar importar"),
+    // Tombstone: saved state from older versions may restore TOOLS; never listed.
+    TOOLS("", "", ""),
     ABOUT("Sobre o ReiVex", "Versão, licenças, créditos e avisos.", "compilação código termos privacidade"),
     ;
 
@@ -50,33 +52,38 @@ internal enum class SettingsGroup(val label: String, val preview: String, val se
     GENERAL("Geral", "Aparência, idioma e player", listOf(
         section("Personalização", SettingsTarget.APPEARANCE, SettingsTarget.QUICK_TILES),
         section("Exibição", SettingsTarget.DOWNLOAD_DISPLAY, SettingsTarget.PROGRESS_OVERLAY, SettingsTarget.VIDEO_PLAYER),
-        section("Notificações e histórico", SettingsTarget.NOTIFICATIONS, SettingsTarget.ACTIVITY),
+        section("Notificações", SettingsTarget.NOTIFICATIONS),
     )),
     DOWNLOADS("Downloads e torrents", "Conexões, filas, rede e automação", listOf(
         section("Fila e conexões", SettingsTarget.QUEUE, SettingsTarget.STATS),
-        section("Rede e limites", SettingsTarget.NETWORK, SettingsTarget.DOWNLOAD_PROXY),
-        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.CUSTOM_CATEGORIES, SettingsTarget.SMART, SettingsTarget.FEEDS,
-            SettingsTarget.LINK_AUTH, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH, SettingsTarget.ADVANCED),
+        section("Rede e limites", SettingsTarget.NETWORK),
+        section("Gerenciamento", SettingsTarget.FOLDER, SettingsTarget.SMART, SettingsTarget.TORRENT, SettingsTarget.TORRENT_SEARCH),
     )),
     BROWSER("Navegador", "Perfis, sites e privacidade", listOf(
-        section("Navegação", SettingsTarget.PROFILES, SettingsTarget.SITE_MANAGER, SettingsTarget.SITE_DISPLAY),
-        section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST, SettingsTarget.PASSWORD_GENERATOR),
-    )),
-    TOOLS("Ferramentas e rede", "Utilitários e dispositivos", listOf(
-        section("Downloads e arquivos", SettingsTarget.BATCH, SettingsTarget.LINK_CHECK, SettingsTarget.INTEGRITY),
-        section("Automação e rede", SettingsTarget.SCHEDULE, SettingsTarget.DEVICES),
+        section("Navegação", SettingsTarget.SITE_DISPLAY),
+        section("Segurança e privacidade", SettingsTarget.ADS, SettingsTarget.PRIVACY, SettingsTarget.HTTPS_FIRST),
     )),
     STORAGE("Armazenamento e backup", "Espaço, limpeza e restauração", listOf(
         section("Armazenamento local", SettingsTarget.SPACE, SettingsTarget.CLEANUP),
         section("Backup e restauração", SettingsTarget.TRANSFER_BACKUP, SettingsTarget.FAVORITES_BACKUP),
     )),
+    // Tombstone: saved state from older versions may restore TOOLS; never listed.
+    TOOLS("", "", emptyList()),
     ABOUT("Sobre o ReiVex", "Versão e informações", listOf(section("Informações", SettingsTarget.ABOUT))),
 }
 
 private fun section(title: String, vararg targets: SettingsTarget) = SettingsSection(title, targets.toList())
 
-internal fun findSettingsTargets(query: String): List<SettingsTarget> = SettingsTarget.entries.filter { it.matches(query) }
+// Lazy on purpose: SettingsGroup's entries call section() from this file,
+// which initializes this file class while SettingsGroup.entries is still
+// null. Computing this eagerly in the file initializer crashes Settings
+// with an NPE inside SettingsGroup.<clinit> on a cold start.
+internal val hiddenSettingsTargets: Set<SettingsTarget> by lazy {
+    SettingsTarget.entries.toSet() - SettingsGroup.entries.flatMap { it.sections.flatMap(SettingsSection::targets) }.toSet()
+}
 
+internal fun findSettingsTargets(query: String): List<SettingsTarget> =
+    SettingsTarget.entries.filter { it !in hiddenSettingsTargets && it.matches(query) }
 
 internal fun findBrowserSettingsTargets(query: String): List<SettingsTarget> =
     SettingsGroup.BROWSER.sections.flatMap(SettingsSection::targets).filter { it.matches(query) }

@@ -8,7 +8,6 @@
   <uses-permission android:name="android.permission.VIBRATE" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
   <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
-  <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
   <uses-permission android:name="android.permission.WAKE_LOCK" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
@@ -95,12 +94,6 @@
     <service
         android:name="com.reivex.browser.downloads.SmartDownloadLegacyService"
         android:exported="false" />
-    <service
-        android:name=".medialibrary.music.MusicPlaybackService"
-        android:exported="false"
-        android:foregroundServiceType="mediaPlayback">
-      <intent-filter><action android:name="androidx.media3.session.MediaSessionService" /></intent-filter>
-    </service>
     <!-- Optional launcher tiles are invoked only through Android's protected
          Quick Settings binding permission; add/remove each tile in system UI. -->
     <service

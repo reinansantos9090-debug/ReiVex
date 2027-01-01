@@ -997,25 +997,10 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                         DropdownMenuItem(text = { Text("Configurações") }, leadingIcon = { Icon(Icons.Rounded.Settings, contentDescription = null) }, onClick = { queueMenu = false; open() })
                     }
                     DropdownMenuItem(
-                        text = { Text("Exportar downloads em CSV") }, leadingIcon = { Icon(Icons.Rounded.TableView, contentDescription = null) },
-                        enabled = visible.isNotEmpty() && !exportingHistory,
-                        onClick = {
-                            queueMenu = false
-                            exportSelection = visible.take(DownloadRecordExport.MAX_ROWS).map { item ->
-                                DownloadRecordExportCandidate(
-                                    filename = DownloadRecordExport.safeFilename(item.name),
-                                    status = DownloadRecordExportStatus.entries.firstOrNull { it.name == item.state }
-                                        ?: DownloadRecordExportStatus.UNKNOWN,
-                                    knownBytes = item.total.takeIf { it >= 0L },
-                                )
-                            }
-                        },
-                    )
-                    DropdownMenuItem(
                         text = { Text("Torrents") }, leadingIcon = { Icon(Icons.Rounded.Hub, contentDescription = null) },
                         onClick = { queueMenu = false; context.startActivity(Intent(context, TorrentActivity::class.java)) },
                     )
-                    if (AdvancedDownloadFilter.SCHEDULED in availableFilters) DropdownMenuItem(
+                    DropdownMenuItem(
                         text = { Text("Agendador") }, leadingIcon = { Icon(Icons.Rounded.EventAvailable, contentDescription = null) },
                         onClick = { queueMenu = false; showScheduleCenter = true },
                     )
@@ -1264,7 +1249,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                     if (groupMenu) DownloadListMenuHeading(
                                         when (state) {
                                             "COMPLETE" -> "Arquivo concluído"
-                                            "ERROR", "CORRUPT", "WAITING" -> "Ações e diagnóstico"
+                                            "ERROR", "CORRUPT", "WAITING" -> "Ações"
                                             else -> "Gerenciar transferência"
                                         },
                                     )
@@ -1275,8 +1260,6 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                     if (item.state in setOf("DOWNLOADING", "PAUSED", "QUEUED", "WAITING")) {
                                         DropdownMenuItem(text = { Text("Gráfico de velocidade") }, leadingIcon = { Icon(Icons.Rounded.ShowChart, contentDescription = null) },
                                             onClick = { menu = false; speedChartTarget = item.id })
-                                        DropdownMenuItem(text = { Text("Partes e conexões") }, leadingIcon = { Icon(Icons.Rounded.Segment, contentDescription = null) },
-                                            onClick = { menu = false; segmentDetailsTarget = item.id })
                                     }
                                     if (item.state in setOf("QUEUED", "WAITING", "PAUSED")) {
                                         DropdownMenuItem(text = { Text("Agendar início") }, leadingIcon = { Icon(Icons.Rounded.Schedule, contentDescription = null) },
@@ -1317,7 +1300,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                         )
                                         DropdownMenuItem(text = { Text("Remover do histórico") }, leadingIcon = { Icon(Icons.Rounded.HistoryToggleOff, contentDescription = null) }, onClick = { menu = false; removeRecord = item })
                                     }
-                                    if(item.state in setOf("ERROR","WAITING")) DropdownMenuItem(
+                                    if(false) DropdownMenuItem(
                                         text={Text("Copiar diagnóstico")},
                                         leadingIcon={Icon(Icons.Filled.ContentCopy,null)},
                                         onClick={
@@ -1341,7 +1324,7 @@ onQueueDrainCloseEligible: ((Boolean) -> Unit)? = null) {
                                                 "Diagnóstico ReiVex",snapshot))
                                         }
                                     )
-                                    if (item.state in setOf("ERROR", "WAITING", "CORRUPT")) DropdownMenuItem(
+                                    if (false) DropdownMenuItem(
                                         text = { Text("Salvar diagnóstico sem dados sensíveis") }, leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
                                         enabled = !exportingDiagnostic,
                                         onClick = {
@@ -3065,7 +3048,7 @@ internal fun DownloadDialog(initialUrl: String,initialHeaders: Map<String,String
                     if (destinationError.isNotBlank()) Text(destinationError, color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall)
                     if(showSession) {
-                        OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
+                        if (false) OutlinedTextField(hash, { hash = it }, label = { Text("Hash de referência (opcional)") },
                             modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = canEdit)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             downloadReferenceHashChoices.forEach { algorithm ->

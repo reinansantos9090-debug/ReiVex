@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 
 /** Groups the original browser actions without adding a WebView or changing their callbacks. */
-internal enum class BrowserApprovedMenuSection { ROOT, TABS, PAGE, PREFERENCES }
+internal enum class BrowserApprovedMenuSection { ROOT, TABS, PAGE, PREFERENCES, ADVANCED }
 
 @Composable
 internal fun BrowserApprovedDropdown(

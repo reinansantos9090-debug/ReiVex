@@ -7,7 +7,6 @@ import com.reivex.browser.portability.TransferPreferencesBackupScreen
 import com.reivex.browser.downloads.TransferLocalStatsScreen
 import com.reivex.browser.downloads.DownloadBrowserActivity
 import com.reivex.browser.downloads.DownloadsActivity
-import com.reivex.browser.feeds.FeedsScreen
 import com.reivex.browser.torrentsearch.TorrentSearchScreen
 import com.reivex.browser.torrent.TorrentActivity
 import android.content.pm.PackageManager
@@ -118,16 +117,16 @@ import com.reivex.browser.BuildConfig
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.Role
 import com.reivex.browser.dashboard.Destination
-import com.reivex.browser.downloads.DownloadAdvancedScreen
 import com.reivex.browser.downloads.DownloadSettingsPage
 import com.reivex.browser.downloads.DownloadSettingsScreen
 import com.reivex.browser.downloads.DownloadSnapshots
 import com.reivex.browser.downloads.SmartDownloadClipboard
 import com.reivex.browser.downloads.DownloadPresentationSettingsScreen
 import com.reivex.browser.profiles.BrowserProfileRepository
-import com.reivex.browser.proxy.DownloadProxySettingsScreen
 import com.reivex.browser.overlay.DownloadProgressOverlaySettings
 import com.reivex.browser.ui.components.ReiVexSettingsTransition
+import com.reivex.browser.ui.components.enumNameSaver
+import com.reivex.browser.ui.components.nullableEnumNameSaver
 import com.reivex.browser.ui.theme.LocalReiVexLegacyBrowserChrome
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -149,9 +148,8 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
     SettingsGroup.GENERAL -> Icons.Outlined.OutlinedSettingsApplications
     SettingsGroup.DOWNLOADS -> Icons.Outlined.OutlinedFileDownload
     SettingsGroup.BROWSER -> Icons.Outlined.OutlinedLanguage
-    SettingsGroup.TOOLS -> Icons.Outlined.OutlinedBuild
     SettingsGroup.STORAGE -> Icons.Outlined.OutlinedFolder
-    SettingsGroup.ABOUT -> Icons.Outlined.OutlinedInfo
+    SettingsGroup.ABOUT, SettingsGroup.TOOLS -> Icons.Outlined.OutlinedInfo
 }
 
 /** The same action has the same icon in the menu, search and submenu. */
@@ -191,7 +189,7 @@ internal fun SettingsTarget.icon(): ImageVector = when (this) {
     SettingsTarget.SPACE -> Icons.Rounded.Storage
     SettingsTarget.CLEANUP -> Icons.Rounded.CleaningServices
     SettingsTarget.TRANSFER_BACKUP -> Icons.Rounded.CloudUpload
-    SettingsTarget.ABOUT -> Icons.Rounded.Info
+    SettingsTarget.ABOUT, SettingsTarget.TOOLS -> Icons.Rounded.Info
 }
 
 internal fun BrowserDataControl.icon(): ImageVector = when (this) {
@@ -210,9 +208,9 @@ internal fun PlatformSettingsScreen(
 
 @Composable
 private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) -> Unit, onSmartDownloadChange: () -> Unit) {
-    var group by rememberSaveable { mutableStateOf<SettingsGroup?>(null) }
-    var target by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
-    var previousTarget by rememberSaveable { mutableStateOf<SettingsTarget?>(null) }
+    var group by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsGroup>()) { mutableStateOf<SettingsGroup?>(null) }
+    var target by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
+    var previousTarget by rememberSaveable(stateSaver = nullableEnumNameSaver<SettingsTarget>()) { mutableStateOf<SettingsTarget?>(null) }
     var query by rememberSaveable { mutableStateOf("") }
     var searchOpen by rememberSaveable { mutableStateOf(query.isNotBlank()) }
     var requestSearchFocus by remember { mutableStateOf(false) }
@@ -253,19 +251,13 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_PROFILE_SETTINGS, true))
             SettingsTarget.HTTPS_FIRST -> launch(Intent(context, DownloadBrowserActivity::class.java)
                 .putExtra(DownloadBrowserActivity.EXTRA_OPEN_HTTPS_SETTINGS, true))
-            SettingsTarget.ACTIVITY -> onTool(Destination.ACTIVITY)
             SettingsTarget.FAVORITES_BACKUP -> onTool(Destination.BACKUP)
-            SettingsTarget.BATCH -> onTool(Destination.BATCH)
-            SettingsTarget.LINK_CHECK -> onTool(Destination.LINK_CHECK)
-            SettingsTarget.INTEGRITY -> onTool(Destination.INTEGRITY)
-            SettingsTarget.SCHEDULE -> onTool(Destination.SCHEDULED)
-            SettingsTarget.DEVICES -> onTool(Destination.DEVICES)
             else -> { returning = false; previousTarget = null; target = item }
         }
     }
 
     BackHandler(enabled = target != null || group != null || searchOpen) { back() }
-    val screen = target?.let { "item:${it.name}" } ?: group?.let { "group:${it.name}" } ?: "root"
+    val screen = target?.takeIf { it !in hiddenSettingsTargets }?.let { "item:${it.name}" } ?: group?.takeIf { it != SettingsGroup.TOOLS }?.let { "group:${it.name}" } ?: "root"
     ReiVexSettingsTransition(screen, returning, modifier = Modifier.fillMaxSize()) { route ->
         holder.SaveableStateProvider(route) {
             when {
@@ -306,7 +298,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
-                        SettingsGroup.entries.forEach { item ->
+                        SettingsGroup.entries.filter { it != SettingsGroup.TOOLS }.forEach { item ->
                             SettingsCategoryRow(item.icon(), item.label, item.preview) {
                                 failure = null
                                 if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT)
@@ -370,13 +362,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.NOTIFICATIONS -> DownloadOutcomeNotificationSettings(::back)
                     SettingsTarget.SPACE -> StorageSettings(::back)
                     SettingsTarget.CLEANUP -> StorageSettings(::back, cleanupOnly = true)
-                    SettingsTarget.FEEDS -> FeedsScreen(::back) { title, url, _ ->
-                        val intent = if (url.startsWith("magnet:", ignoreCase = true))
-                            Intent(Intent.ACTION_VIEW, Uri.parse(url), context, TorrentActivity::class.java)
-                        else Intent(context, DownloadsActivity::class.java)
-                            .putExtra("downloadUrl", url).putExtra(Intent.EXTRA_TITLE, title.take(180))
-                        context.startActivity(intent)
-                    }
                     SettingsTarget.TORRENT_SEARCH -> TorrentSearchScreen(::back) { magnet ->
                         context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(magnet), context, TorrentActivity::class.java))
                     }
@@ -386,16 +371,12 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                     SettingsTarget.DOWNLOAD_DISPLAY -> DownloadPresentationSettingsScreen(::back)
                     SettingsTarget.CUSTOM_CATEGORIES -> com.reivex.browser.downloads.DownloadCustomCategorySettings(::back)
                     SettingsTarget.PROGRESS_OVERLAY -> DownloadProgressOverlaySettings(::back)
-                    SettingsTarget.DOWNLOAD_PROXY -> DownloadProxySettingsScreen(::back)
+                    SettingsTarget.DOWNLOAD_PROXY -> Unit
                     SettingsTarget.VIDEO_PLAYER -> VideoPlaybackSettings(::back)
                     SettingsTarget.QUICK_TILES -> QuickSettingsTileSettings(::back)
-                    SettingsTarget.ADVANCED -> DownloadAdvancedScreen(::back) {
-                        returning = false
-                        previousTarget = SettingsTarget.ADVANCED
-                        target = SettingsTarget.ADS
-                    }
+                    SettingsTarget.ADVANCED -> Unit
                     SettingsTarget.PRIVACY -> BrowserPrivacySettings(::back)
-                    SettingsTarget.PASSWORD_GENERATOR -> com.reivex.browser.settings.credentials.CredentialsGeneratorScreen(::back)
+                    SettingsTarget.PASSWORD_GENERATOR -> Unit
                     SettingsTarget.ABOUT -> AboutSettings(::back)
                     else -> item.downloadPage()?.let { DownloadSettingsScreen(page = it, onBack = ::back) }
                 }
@@ -857,7 +838,7 @@ private enum class AboutPage(val title: String) {
 private fun AboutSettings(onBack: () -> Unit) {
     val uri = LocalUriHandler.current
     var failure by remember { mutableStateOf<String?>(null) }
-    var page by rememberSaveable { mutableStateOf(AboutPage.HOME) }
+    var page by rememberSaveable(stateSaver = enumNameSaver(AboutPage.HOME)) { mutableStateOf(AboutPage.HOME) }
     fun open(url: String) {
         failure = runCatching { uri.openUri(url) }.exceptionOrNull()?.let { "Não foi possível abrir o link." }
     }
@@ -890,7 +871,7 @@ private fun AboutSettings(onBack: () -> Unit) {
                     SettingsMessage("A fila, o histórico e as preferências ficam neste aparelho. O ReiVex não tem conta própria ou sincronização automática.")
                     SettingsMessage("O navegador envia as requisições aos sites que você abre. A sessão privada, quando compatível, não entra no histórico comum e não torna você anônimo.")
                     SettingsMessage("Checar link só consulta o servidor após sua ação, sem reutilizar a sessão do navegador. A verificação de arquivos funciona localmente.")
-                    SettingsMessage("Feeds consultam apenas as fontes que você cadastrar. Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
+                    SettingsMessage("Uma pesquisa de torrents envia o termo apenas ao provedor informado; a chave não é salva.")
                     SettingsMessage("Backups de favoritos e presets de transferência não incluem senhas, cookies ou histórico privado. Escolha com cuidado onde guardar o arquivo.")
                 }
                 AboutPage.CREDITS -> {

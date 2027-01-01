@@ -40,16 +40,6 @@ android {
     }
 
     defaultConfig {
-        // Only a public GitHub App Client ID may be included in the APK.
-        val githubClientId = providers.gradleProperty("reivexGithubAppClientId")
-            .orElse(providers.environmentVariable("REIVEX_GITHUB_APP_CLIENT_ID"))
-            .orNull.orEmpty().trim()
-        require(githubClientId.isEmpty() || (
-            githubClientId.length in 4..128 &&
-                githubClientId.matches(Regex("[A-Za-z0-9_]+(?:[.][A-Za-z0-9_]+)?")) &&
-                !githubClientId.matches(Regex("(?i)(?:gh[pousr]_|github_pat_).*|[0-9a-f]{40}"))
-            )) { "Configure apenas o Client ID público da GitHub App. Não forneça tokens nem segredos." }
-        buildConfigField("String", "REIVEX_GITHUB_APP_CLIENT_ID", "\"$githubClientId\"")
         val diagnosticCommit = providers.environmentVariable("CI_COMMIT_SHA")
             .orElse(providers.environmentVariable("GITHUB_SHA"))
             .orNull?.takeIf { it.matches(Regex("[0-9a-fA-F]{40}")) } ?: "unknown"
@@ -90,8 +80,7 @@ android {
                 isShrinkResources = true
                 proguardFiles(
                     getDefaultProguardFile("proguard-android-optimize.txt"),
-                    "proguard-rules.pro",
-                    "sftp-proguard-rules.pro"
+                    "proguard-rules.pro"
                 )
             }
         }
@@ -103,8 +92,7 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-                "sftp-proguard-rules.pro"
+                "proguard-rules.pro"
             )
             // Release APKs must never silently inherit a changing debug key.
             // Only PR preview artifacts opt in to debug signing explicitly.
@@ -148,9 +136,7 @@ dependencies {
     // Native FFmpeg/JNI for copy-only remux, using the minimal LGPL variant.
     implementation("dev.ffmpegkit-maintained:ffmpeg-kit-min:8.1.9")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
-    implementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
-    // Maintained SSH client for explicitly pinned, read-only SFTP.
-    implementation("com.github.mwiede:jsch:2.28.9")
+    testImplementation("com.squareup.okhttp3:okhttp-tls:4.12.0")
     implementation("org.apache.commons:commons-compress:1.28.0")
     // Pure-Java brotli decoder: some CDNs send Content-Encoding: br for
     // HLS segments despite Accept-Encoding: identity.

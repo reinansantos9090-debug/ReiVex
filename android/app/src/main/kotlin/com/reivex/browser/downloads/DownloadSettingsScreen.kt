@@ -45,7 +45,7 @@ import org.json.JSONObject
 internal enum class DownloadSettingsPage(val title: String, val summary: String) {
     TRANSFERS("Fila e transferências", "Arquivos simultâneos, conexões por arquivo e novas tentativas."),
     NETWORK("Rede e limites", "Restrições de rede e limites de velocidade total ou por conexão."),
-    DESTINATION("Pasta padrão", "Pasta usada para guardar novos downloads."),
+    DESTINATION("Pasta e categorias", "Destino, categorias e regras de nome."),
     LINK_PROFILE("Autenticação por link", "Usuário, senha, cookies e Referer para um endereço específico."),
     BROWSER_APPEARANCE("Visualização de sites", "Modo para computador e tamanho de texto."),
     BROWSER("Bloqueio de anúncios", "Nível de proteção e atualização das listas do navegador."),
@@ -248,7 +248,7 @@ private enum class TransferSection(
     val options: List<DownloadChoice>,
 ) {
     CONNECTIONS("Conexões avançadas", "Conexões por arquivo HTTP e uso de memória.",
-        listOf(executionMethodOption, connectionsOption, partSizeOption, minimumPartOption, minimumSplitOption, bufferOption)),
+        listOf(executionMethodOption, connectionsOption)),
     RETRIES("Novas tentativas", "Limite e intervalo para falhas temporárias.",
         listOf(retriesOption, retryDelayOption)),
 }
@@ -260,6 +260,12 @@ private val queuePlacementOption = DownloadChoice(
 )
 private val transferChoices = listOf(parallelOption, queuePlacementOption) + TransferSection.entries.flatMap { it.options }
 private const val UNMETERED_ONLY = "downloads.wifi_only"
+
+private val speedPresets = listOf(
+    "Sem limite" to mapOf(DOWNLOAD_NETWORK_SCOPE to "LEGACY", DOWNLOAD_WIFI_TRANSPORT_ONLY to "false", UNMETERED_ONLY to "false", DOWNLOAD_GLOBAL_RATE to "0", DOWNLOAD_WIFI_RATE to "0", DOWNLOAD_CELLULAR_RATE to "0", DOWNLOAD_BACKGROUND_RATE_ENABLED to "false"),
+    "Econômico" to mapOf(DOWNLOAD_NETWORK_SCOPE to "LEGACY", DOWNLOAD_WIFI_TRANSPORT_ONLY to "false", UNMETERED_ONLY to "false", DOWNLOAD_GLOBAL_RATE to "512", DOWNLOAD_WIFI_RATE to "0", DOWNLOAD_CELLULAR_RATE to "256", DOWNLOAD_BACKGROUND_RATE_ENABLED to "true", DOWNLOAD_BACKGROUND_RATE to "256"),
+    "Só Wi-Fi" to mapOf(DOWNLOAD_NETWORK_SCOPE to "LEGACY", DOWNLOAD_WIFI_TRANSPORT_ONLY to "true", UNMETERED_ONLY to "false", DOWNLOAD_GLOBAL_RATE to "0", DOWNLOAD_WIFI_RATE to "0", DOWNLOAD_CELLULAR_RATE to "0", DOWNLOAD_BACKGROUND_RATE_ENABLED to "false"),
+)
 
 @Composable
 private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
@@ -372,12 +378,39 @@ private fun TransferSettings(page: DownloadSettingsPage, onBack: () -> Unit) {
         }
     }
 
+    fun savePreset(preset: Map<String, String>) {
+        if (loading || saving) return
+        saving = true; failure = null
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val reconfigured = withContext(NonCancellable + Dispatchers.IO) {
+                    prefs.setPreferences(preset)
+                    try { DownloadScheduling.reconfigure(app); true }
+                    catch (cancelled: CancellationException) { throw cancelled }
+                    catch (_: Exception) { false }
+                }
+                values = values + preset
+                wifiOnly = preset[DOWNLOAD_WIFI_TRANSPORT_ONLY] == "true"
+                unmetered = preset[UNMETERED_ONLY] == "true"
+                backgroundCapEnabled = preset[DOWNLOAD_BACKGROUND_RATE_ENABLED] == "true"
+                if (!reconfigured) failure = "Preferência salva. Abra Downloads para verificar a fila."
+            } catch (cancelled: CancellationException) { throw cancelled }
+            catch (_: Exception) { failure = "Não foi possível salvar a preferência." }
+            finally { saving = false }
+        }
+    }
+
     val enabled = !loading && !saving
     fun back() { if (!saving) onBack() }
     BackHandler(enabled = saving) { }
     DownloadSettingsLayout(page, ::back, !enabled, failure) {
         when {
             network -> {
+                SettingsSectionLabel("Modo rápido")
+                speedPresets.forEach { (label, preset) ->
+                    OutlinedButton(enabled = enabled, onClick = { savePreset(preset) }) { Text(label) }
+                }
+                Text("Ajusta os limites gerais abaixo. Limites por arquivo, fila, domínio e torrent continuam valendo; perfis por rede voltam ao padrão geral.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SettingsSectionLabel("Rede")
                 DownloadSettingRow(connectionScopeOption, values[connectionScopeOption.key], enabled) {
                     selected = connectionScopeOption
@@ -604,6 +637,9 @@ private fun DestinationSettings(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var showFolderRules by remember { mutableStateOf(false) }
     var showNamingRules by remember { mutableStateOf(false) }
+    var showCategories by remember { mutableStateOf(false) }
+    val advanced = remember(app) { DownloadAdvancedPreferences(app) }
+    var categoryFolders by remember { mutableStateOf(advanced.enabled(AdvancedDownloadFlag.CATEGORY_FOLDERS)) }
     if (showFolderRules) DownloadFolderRuleSettings(app, onDismiss = { showFolderRules = false })
     if (showNamingRules) DownloadNamingRuleSettings(onDismiss = { showNamingRules = false })
 
@@ -643,6 +679,7 @@ private fun DestinationSettings(onBack: () -> Unit) {
         }
     }
 
+    if (showCategories) { DownloadCustomCategorySettings { showCategories = false }; return }
     DownloadSettingsLayout(DownloadSettingsPage.DESTINATION, onBack, loading || changing, error) {
         SettingsSectionLabel(
             "Pasta atual",
@@ -675,6 +712,12 @@ private fun DestinationSettings(onBack: () -> Unit) {
         OutlinedButton(onClick = { showNamingRules = true }) {
             Text("Regras de nome")
         }
+        OutlinedButton(enabled = !loading && !changing, onClick = { showCategories = true }) { Text("Categorias") }
+        DownloadConditionSwitch(
+            title = "Organizar arquivos em pastas por tipo",
+            explanation = "Cria subpastas por categoria para novos downloads na pasta padrão do Android.",
+            icon = Icons.Filled.Folder, checked = categoryFolders, enabled = !loading && !changing,
+        ) { categoryFolders = it; advanced.set(AdvancedDownloadFlag.CATEGORY_FOLDERS, it) }
         if (value.isNotBlank()) TextButton(
             enabled = !loading && !changing,
             onClick = {

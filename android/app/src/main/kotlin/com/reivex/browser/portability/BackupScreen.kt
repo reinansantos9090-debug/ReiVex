@@ -49,18 +49,14 @@ fun BackupScreen(source: PortableBackupSource, onBack: () -> Unit) {
     BackHandler(enabled = screen != BackupDestination.OVERVIEW) { back() }
     when (screen) {
         BackupDestination.FAVORITES -> BrowserFavoritesBackupScreen(onBack = ::back)
-        BackupDestination.DASHBOARD -> DashboardSettingsBackupScreen(onBack = ::back)
         BackupDestination.PROJECTS -> ProjectsBackupScreen(source, onBack = ::back)
-        BackupDestination.OVERVIEW -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
+        BackupDestination.OVERVIEW, BackupDestination.DASHBOARD -> PortableBackupPage(title = "Backup e exportação", onBack = onBack) {
             VexSectionLabel("Dados locais", "Escolha quais dados deseja guardar ou restaurar.")
             BackupEntry("Projetos e exportações", "Backup de projetos, tarefas e notas, com exportação por formato.") {
                 screen = BackupDestination.PROJECTS
             }
             BackupEntry("Favoritos do navegador", "Guarde ou importe os endereços dos sites do navegador normal.") {
                 screen = BackupDestination.FAVORITES
-            }
-            BackupEntry("Organização do painel", "Guarde a ordem, a visibilidade e os atalhos do painel.") {
-                screen = BackupDestination.DASHBOARD
             }
             Text("Os arquivos de backup não são criptografados.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

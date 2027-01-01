@@ -1,5 +1,6 @@
 package com.reivex.browser.proxy
 
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -34,6 +35,39 @@ class ExpandedProxyProtocolTest {
 }
 
 class ExpandedProxyLoopbackTest {
+    // Providers other suites (Robolectric/Conscrypt, BouncyCastle via
+    // HeldCertificate) register in this shared test JVM. If SunJSSE's
+    // SignatureScheme initializes while they are present, its <clinit> can
+    // fail permanently for the whole JVM (NoClassDefFoundError:
+    // SSLSessionImpl). This plain-JVM fixture must run with only the JDK
+    // providers, then restore whatever was removed for later suites.
+    private val removedProviders = mutableListOf<Pair<Int, java.security.Provider>>()
+
+    private fun isolateJdkProviders() {
+        val jdkProviders = setOf(
+            "SUN", "SunRsaSign", "SunEC", "SunJSSE", "SunJCE", "SunJGSS",
+            "SunSASL", "XMLDSig", "SunPCSC", "JdkLDAP", "JdkSASL",
+            "SunPKCS11", "SunMSCAPI", "Apple",
+        )
+        java.security.Security.getProviders().forEachIndexed { index, provider ->
+            if (provider.name !in jdkProviders &&
+                removedProviders.none { it.second.name == provider.name }
+            ) {
+                removedProviders += index to provider
+            }
+        }
+        removedProviders.forEach { java.security.Security.removeProvider(it.second.name) }
+    }
+
+    @After fun restoreProviders() {
+        removedProviders.sortedBy { it.first }.forEach { (index, provider) ->
+            if (java.security.Security.getProvider(provider.name) == null) {
+                java.security.Security.insertProviderAt(provider, index + 1)
+            }
+        }
+        removedProviders.clear()
+    }
+
     @Test fun socks5UsesProxyDnsAndRoutesActualHttpWithoutDirectRetry() {
         java.net.ServerSocket(0, 4, java.net.InetAddress.getByName("127.0.0.1")).use { listener ->
             listener.soTimeout = 5_000
@@ -80,8 +114,12 @@ class ExpandedProxyLoopbackTest {
     }
 
     @Test fun httpsOriginKeepsItsOwnTlsInsideValidatedProxyTls() {
+        isolateJdkProviders()
         val proxyCert = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("127.0.0.1").build()
         val originCert = okhttp3.tls.HeldCertificate.Builder().addSubjectAlternativeName("origin.invalid").build()
+        // HeldCertificate may register BouncyCastle; isolate again before
+        // any SunJSSE socket is created.
+        isolateJdkProviders()
         // Robolectric can change the default provider for the whole JVM. This
         // plain-JVM socket fixture uses the same JSSE provider on both sides.
         fun fixtureTls(keys: Array<javax.net.ssl.KeyManager>?, trust: Array<javax.net.ssl.TrustManager>?) =
