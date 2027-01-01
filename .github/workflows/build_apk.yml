@@ -18,7 +18,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
-      REIVEX_GITHUB_APP_CLIENT_ID: ${{ vars.REIVEX_GITHUB_APP_CLIENT_ID }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5

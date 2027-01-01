@@ -44,7 +44,7 @@ internal fun torrentMagnetInput(input: String): TorrentMagnetInput? = runCatchin
     if (fields.size > 96) return null
     fun decode(value: String): String = URLDecoder.decode(value,StandardCharsets.UTF_8.name())
     val parameters = fields.map { decode(it.substringBefore('=')).lowercase(Locale.ROOT) to decode(it.substringAfter('=', "")) }
-    if (parameters.any { (key, _) -> key in setOf("ws", "as", "xs", "x.pe", "x.gt", "so") }) return null
+    if (parameters.any { (key, _) -> key in setOf("x.pe", "x.gt", "so") }) return null
     val trackers = parameters.filter { it.first == "tr" }.map { it.second }.distinct()
     if (trackers.size > 32 || trackers.any { !torrentTrackerAllowed(it) }) return null
     val hashes = parameters.mapNotNull { (key, xt) ->

@@ -172,6 +172,9 @@ tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
 tasks.withType<org.gradle.api.tasks.testing.Test>().configureEach {
     // Fetch instrumented test SDKs from Apache Maven's documented Central endpoint.
     // Robolectric resolves its Android SDK test fixtures separately from Gradle.
+    inputs.property("reivexTorrentSmoke", providers.environmentVariable("REIVEX_TORRENT_SMOKE").orNull ?: "")
+    inputs.property("reivexTorrentLoopback", providers.environmentVariable("REIVEX_TORRENT_LOOPBACK").orNull ?: "")
+    inputs.property("reivexTorrentQueueSmoke", providers.environmentVariable("REIVEX_TORRENT_QUEUE_SMOKE").orNull ?: "")
     systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
     testLogging {
         events("failed")

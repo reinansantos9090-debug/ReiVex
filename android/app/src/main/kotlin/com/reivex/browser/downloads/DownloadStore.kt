@@ -247,6 +247,11 @@ class DownloadStore internal constructor(context: Context, private val secretCod
     internal val queueChanges get() = db.changes
 
     fun all(): List<DownloadItem> = queueRead().items
+    internal fun allDownloadIds(): Set<String> = db.read { connection ->
+        connection.rawQuery("SELECT id FROM native_downloads", null).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) }
+        }
+    }
 
     internal fun queueRead(): DownloadQueueRead {
         val now = System.currentTimeMillis()

@@ -1769,8 +1769,8 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     var partialTitle by rememberSaveable { mutableStateOf<String?>(null) }
     val torrentQueue = remember(context) { TorrentQueue.get(context) }
     val torrentJobs by torrentQueue.jobs.collectAsStateWithLifecycle()
-    var sort by rememberSaveable { mutableStateOf(CompletedFilesSort.RECENT) }
-    var customVideoSort by rememberSaveable { mutableStateOf<CompletedFilesSort?>(null) }
+    var sort by rememberSaveable(stateSaver = com.reivex.browser.ui.components.enumNameSaver(CompletedFilesSort.RECENT)) { mutableStateOf(CompletedFilesSort.RECENT) }
+    var customVideoSort by rememberSaveable(stateSaver = com.reivex.browser.ui.components.nullableEnumNameSaver<CompletedFilesSort>()) { mutableStateOf<CompletedFilesSort?>(null) }
     val videoPreferences = remember(context) { VideoLibraryPreferences(context) }
     var confirmRemovalId by rememberSaveable { mutableStateOf<String?>(null) }
     var recordUndo by remember { mutableStateOf<CompletedDownloadRecordUndo?>(null) }

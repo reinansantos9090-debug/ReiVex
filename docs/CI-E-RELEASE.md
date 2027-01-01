@@ -4,26 +4,26 @@
 
 ## CI canônica
 
-**GitHub Actions é a única CI canônica**, via `.github/workflows/build_apk.yml` ("Build ReiVex Android APK"): pull requests, push na `main`, tags `vX.Y.Z` e execução manual (`workflow_dispatch`).
+**GitHub Actions é a única CI canônica**, via dois workflows: `.github/workflows/kotlin_jvm_tests.yml` (testes JS, scripts e JVM) e `.github/workflows/build_apk.yml` ("Build ReiVex Android APK", só compila/empacota). Ambos rodam em pull requests e push na `main`.
 
 As outras configurações são **legado da migração GitLab → GitHub** (PR #48) e não validam nada:
 
 | Configuração | Estado | Tratamento |
 |---|---|---|
-| `.gitlab-ci.yml` + `ci/gitlab/` | Configuração ativa no formato, mas o projeto não vive mais no GitLab; os testes que só rodavam lá (offline/smart-player/nearby) foram trazidos para o workflow do GitHub. | Legado. Não remover sem prova de que nenhum espelho/pipeline externo depende dela; remoção é PR própria com decisão do dono. |
+| `.gitlab-ci.yml` + `ci/gitlab/` | Configuração ativa no formato, mas o projeto não vive mais no GitLab; os testes que só rodavam lá (offline/smart-player) foram trazidos para o workflow do GitHub. | Legado. Não remover sem prova de que nenhum espelho/pipeline externo depende dela; remoção é PR própria com decisão do dono. |
 | `.circleci/config.yml` | **Desativada no próprio arquivo** (`when: false`, com comentário de que o GitLab era o único builder) e apontando para branch antiga. | Morta comprovada pelo conteúdo. Candidata a remoção em PR própria; mantida por ora apenas como registro. |
-| `.github/workflows/kotlin_jvm_tests.yml` | Manual, duplica um subconjunto da suíte JVM do workflow principal (sem JS/scripts/torrent/resumo) e usa runner não fixado. | Redundante. Recomendado aposentar (remover ou deixar de usar) para não haver dúvida sobre qual resultado vale; o workflow principal já roda a suíte completa. |
+| `.github/workflows/kotlin_jvm_tests.yml` | Workflow de testes: JS, scripts offline/smart-player, smoke torrent quando torrent/build muda e suíte JVM completa. | Canônico para testes. Build verde sozinho não prova teste. |
 | `.github/workflows/cleanup_old_runs.yml` | Manual; mantém 50 runs mas apaga **todos** os artefatos, inclusive APKs recentes ainda em teste. | Usar com extrema cautela (artefatos já expiram por retenção). Endurecimento recomendado: apagar só artefatos antigos/dos runs removidos e exigir confirmação digitada. |
 
-Actions de terceiros são fixadas por **SHA completo de commit** (com a versão em comentário) no workflow principal; atualizações devem vir por PR revisada (Dependabot, quando habilitado pelo agente de dependências, propõe os bumps). Não volte a usar tags móveis (`@v4`) — uma tag pode ser reapontada para código não revisado justamente no job que detém a chave de release.
+Actions de terceiros hoje usam tags de versão (`@v5` etc.), não SHA completo.
 
-## O que a CI roda (antes do APK)
+## O que a CI de testes roda
 
 1. Testes JS de captura (`node --test android/app/src/test/js/*.test.cjs`).
-2. Testes de script: offline, smart-player e nearby (`scripts/test-*.mjs`, `scripts/test_reivex_nearby.py`) — antes só no GitLab legado.
-3. **Smoke nativo de torrent em toda execução**, com todas as classes nativas (`*Native*` + loopback), baixando o jlibtorrent Linux com verificação SHA-256. Se o smoke for pulado/vazio, o job **falha** — nunca passa silenciosamente. (Antes ele dependia de `git diff HEAD^1 HEAD` e sumia em PR com vários commits.)
-4. Suíte JVM completa (`:app:testDebugUnitTest`) com gate de resumo; relatórios de teste são enviados como artefato mesmo em falha.
-5. Build do APK do modo de assinatura selecionado, verificação de pacote/launcher/assinatura e `SHA256SUMS.txt`.
+2. Testes de script: offline e smart-player (`scripts/test-*.mjs`) — antes só no GitLab legado.
+3. Smoke nativo de torrent quando o diff da PR/push toca torrent/build/workflows, baixando o jlibtorrent Linux com verificação SHA-256.
+4. Suíte JVM completa (`:app:testDebugUnitTest`).
+5. Em workflow separado, build do APK e verificação de pacote.
 
 Limite conhecido: não há testes instrumentados/UI/E2E. Verde na CI ≠ app funcionando no aparelho; teste o APK da PR no dispositivo (ver [ARCHITECTURE.md](ARCHITECTURE.md#testes)).
 

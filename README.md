@@ -9,7 +9,6 @@ ReiVex is an Android browser with an integrated, advanced download manager. It i
 - **Torrent** — magnet/torrent downloads through the embedded libtorrent engine (jlibtorrent), integrated with the same queue.
 - **Media library and player** — local media browsing and playback (Media3), including downloaded audio/video.
 - **Files and remote storage** — file hub with local browsing and remote access (for example WebDAV/SFTP, read-oriented where noted in the app).
-- **Nearby transfer** — send/receive files between devices on the local network.
 - **Offline pages** — save pages for offline reading.
 - **Backup/portability** — export and restore app data such as favorites and settings.
 
@@ -31,7 +30,7 @@ Release signing is configured separately for ReiVex. The `REIVEX_ANDROID_*` secr
 
 **GitHub Actions is the canonical CI.** The workflow `.github/workflows/build_apk.yml` ("Build ReiVex Android APK") runs on pull requests, pushes to `main`, `vX.Y.Z` tags, and manual dispatch. The GitLab CI (`.gitlab-ci.yml`, `ci/gitlab/`) and CircleCI (`.circleci/`, disabled) configurations are legacy leftovers from before the migration to GitHub; they are not authoritative and must not be used to judge whether a change is validated. See [docs/CI-E-RELEASE.md](docs/CI-E-RELEASE.md) for the full policy, including the repository settings only the owner can change (branch protection/required checks).
 
-The workflow runs the JS capture tests, the offline/smart-player/nearby script tests, the native torrent smoke suite (on every run — it fails the job if it is skipped), and the complete JVM unit-test suite before building the APK. There are currently no instrumented/UI tests, so a green PR proves compilation and JVM-level behavior, not on-device behavior; test the PR APK on a real device.
+The workflow runs the JS capture tests, the offline/smart-player script tests, the native torrent smoke suite (on every run — it fails the job if it is skipped), and the complete JVM unit-test suite before building the APK. There are currently no instrumented/UI tests, so a green PR proves compilation and JVM-level behavior, not on-device behavior; test the PR APK on a real device.
 
 Artifact names identify the signing mode:
 

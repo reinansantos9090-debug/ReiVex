@@ -27,3 +27,6 @@
 -keep class com.reivex.browser.settings.SettingsGroup { *; }
 -keep class com.reivex.browser.settings.SettingsTarget { *; }
 -keep class com.reivex.browser.settings.AboutPage { *; }
+
+-keep class com.reivex.browser.downloads.CompletedFilesSort { *; }
+-keep class com.reivex.browser.downloads.TransferBucket { *; }
