@@ -17,7 +17,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.FlowRow
@@ -70,13 +72,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -115,7 +123,6 @@ import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexHistoryEmpty
-import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -1612,23 +1619,28 @@ private fun FileLibraryCategoryGrid(
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val dark = colors.background.luminance() < 0.5f
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FileLibraryCategory.entries.chunked(2).forEach { categories ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 categories.forEach { category ->
                     val count = counts[category] ?: 0
                     Surface(
                         onClick = { onSelect(category) },
-                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.surfaceContainerLow,
+                        modifier = Modifier.weight(1f).heightIn(min = 104.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (dark) Color(0xFF1A1A20) else colors.surfaceContainerLow,
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(28.dp),
                                 tint = colors.primary)
-                            Text(category.label, style = MaterialTheme.typography.titleSmall)
+                            Text(category.label, style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (dark) Color.White else colors.onSurface,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(if (count == 1) "1 arquivo" else "$count arquivos",
-                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (dark) Color(0xFF999999) else colors.onSurfaceVariant)
                         }
                     }
                 }
@@ -1640,14 +1652,64 @@ private fun FileLibraryCategoryGrid(
 @Composable
 private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
     val context = LocalContext.current
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer)
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        contentColor = if (dark) Color.White else colors.onSecondaryContainer,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(
+            Brush.linearGradient(
+                if (dark) listOf(Color(0xFF2B3550), Color(0xFF1C2233))
+                else listOf(colors.primaryContainer, colors.secondaryContainer)
+            )
+        ),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Armazenamento interno", style = MaterialTheme.typography.bodySmall,
+                color = if (dark) Color(0xFFAAAABB) else colors.onSecondaryContainer)
             val used = Formatter.formatFileSize(context, storage.usedBytes)
             val total = Formatter.formatFileSize(context, storage.totalBytes)
-            Text("$used / $total", style = MaterialTheme.typography.titleLarge)
-            LinearProgressIndicator(progress = { storage.usedFraction }, modifier = Modifier.fillMaxWidth())
+            Text("$used / $total", style = MaterialTheme.typography.titleLarge,
+                fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                color = if (dark) Color.White else colors.onSecondaryContainer)
+            Box(
+                Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                    .background(if (dark) Color(0xFF333333) else colors.outlineVariant)
+            ) {
+                Box(
+                    Modifier.fillMaxWidth(storage.usedFraction.coerceIn(0f, 1f)).fillMaxHeight()
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(if (dark) Color(0xFF8AB4FF) else colors.primary)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FileLibraryManagerCard(onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val dark = colors.background.luminance() < 0.5f
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = if (dark) Color(0xFF1A1A20) else colors.surfaceContainerLow,
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(Icons.Filled.FolderOpen, contentDescription = null,
+                modifier = Modifier.size(24.dp), tint = colors.primary)
+            Text("Gerenciador de arquivos", modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                color = if (dark) Color.White else colors.onSurface,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null,
+                tint = if (dark) Color(0xFF888888) else colors.onSurfaceVariant)
         }
     }
 }
@@ -2068,7 +2130,13 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         return
     }
 
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxSize().background(
+            if (showGrid && MaterialTheme.colorScheme.background.luminance() < 0.5f) Color(0xFF0F0F12)
+            else MaterialTheme.colorScheme.background
+        ),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         if (showGrid) {
             VexScreenHeader("Arquivos", onBack = onBack?.let { { goBack() } }) {
                 IconButton(onClick = { searchAll = true }) {
@@ -2104,7 +2172,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         LazyColumn(
             Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (showGrid) 12.dp else 8.dp),
         ) {
             item(key = "tools") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2219,7 +2287,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                 )
             }
             if (showGrid) item(key = "file-manager") {
-                VexNavigationRow(Icons.Filled.FolderOpen, "Gerenciador de arquivos") { fileManagerOpen = true }
+                FileLibraryManagerCard { fileManagerOpen = true }
             }
             if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
                 val progress = row.progress
