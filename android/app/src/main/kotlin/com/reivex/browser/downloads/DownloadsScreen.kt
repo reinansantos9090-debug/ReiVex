@@ -1873,7 +1873,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
     val entries = remember(snapshots) {
         uniqueLibraryOutputs(snapshots, { it.state == "COMPLETE" }, { it.output }).map(::completedFileEntry)
     }
-    val showGrid = false // Arquivos é lista única de baixados, sem biblioteca por categorias.
+    val showGrid = category == null && !searchAll
     LaunchedEffect(showGrid, isActive, refresh) {
         if (showGrid && isActive) internalStorage = withContext(Dispatchers.IO) {
             // StatFs reads the filesystem counters; it never scans user folders.
