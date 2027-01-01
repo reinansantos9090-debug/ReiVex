@@ -434,8 +434,7 @@ internal fun SettingsNavLayout(
     headerActions: @Composable RowScope.() -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val legacy = LocalReiVexLegacyBrowserChrome.current
-    val contentWidth = if (legacy) 760.dp else 520.dp
+    val contentWidth = 520.dp
     Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
         Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
             SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
