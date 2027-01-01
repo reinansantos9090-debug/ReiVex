@@ -14,6 +14,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -118,7 +122,7 @@ internal fun StorageDownloadReviewScreen(
     }
     val dateFormat = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
     Column(Modifier.fillMaxSize()) {
-        VexScreenHeader("Revisar downloads", "Arquivos de downloads concluídos", onBack) {
+        com.reivex.browser.settings.SettingsHeader("Revisar downloads", "Arquivos de downloads concluídos", onBack) {
             TextButton(enabled = result != null, onClick = { revision++ }) { Text("Atualizar") }
         }
         FlowRow(Modifier.padding(horizontal = 16.dp)) {
@@ -150,6 +154,8 @@ internal fun StorageDownloadReviewScreen(
         else LazyColumn(Modifier.weight(1f)) {
             items(rows, key = { it.item.id }) { (item, health) ->
                 ListItem(
+                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).clip(RoundedCornerShape(16.dp)),
                     headlineContent = { Text(item.name) },
                     supportingContent = {
                         val details = listOfNotNull(
