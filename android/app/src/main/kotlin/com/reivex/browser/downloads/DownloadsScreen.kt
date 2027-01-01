@@ -17,6 +17,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.selectable
@@ -71,6 +73,11 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.res.painterResource
@@ -115,7 +122,6 @@ import com.reivex.browser.ui.theme.ReiVexComposeTheme
 import com.reivex.browser.ui.components.VexScreenHeader
 import com.reivex.browser.ui.components.VexEmptyState
 import com.reivex.browser.ui.components.VexHistoryEmpty
-import com.reivex.browser.ui.components.VexNavigationRow
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import org.json.JSONObject
@@ -1606,29 +1612,38 @@ private val FileLibraryCategory.icon: ImageVector
         FileLibraryCategory.OTHER -> Icons.Outlined.FolderZip
     }
 
+private val FileLibraryCategory.emoji: String
+    get() = when (this) {
+        FileLibraryCategory.VIDEOS -> "🎬"
+        FileLibraryCategory.MUSIC -> "🎵"
+        FileLibraryCategory.IMAGES -> "🖼️"
+        FileLibraryCategory.DOCUMENTS -> "📄"
+        FileLibraryCategory.APKS -> "📦"
+        FileLibraryCategory.OTHER -> "🗂️"
+    }
+
 @Composable
 private fun FileLibraryCategoryGrid(
     counts: Map<FileLibraryCategory, Int>,
     onSelect: (FileLibraryCategory) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         FileLibraryCategory.entries.chunked(2).forEach { categories ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 categories.forEach { category ->
                     val count = counts[category] ?: 0
                     Surface(
                         onClick = { onSelect(category) },
-                        modifier = Modifier.weight(1f).heightIn(min = 92.dp),
-                        shape = MaterialTheme.shapes.medium,
-                        color = colors.surfaceContainerLow,
+                        modifier = Modifier.weight(1f).heightIn(min = 104.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        color = Color(0xFF1A1A20),
                     ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Icon(category.icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                                tint = colors.primary)
-                            Text(category.label, style = MaterialTheme.typography.titleSmall)
+                        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(category.emoji, fontSize = 22.sp, fontFamily = FontFamily.SansSerif)
+                            Text(category.label, color = Color.White, fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
                             Text(if (count == 1) "1 arquivo" else "$count arquivos",
-                                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                color = Color(0xFF999999), fontSize = 13.sp, fontFamily = FontFamily.SansSerif)
                         }
                     }
                 }
@@ -1640,14 +1655,24 @@ private fun FileLibraryCategoryGrid(
 @Composable
 private fun FileLibraryStorageCard(storage: FileLibraryStorageSummary) {
     val context = LocalContext.current
-    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.secondaryContainer) {
-        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Armazenamento interno", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSecondaryContainer)
+    Box(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(Brush.linearGradient(listOf(Color(0xFF2B3550), Color(0xFF1C2233))))
+            .padding(16.dp),
+    ) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Armazenamento interno", color = Color(0xFFAAB3C5), fontSize = 13.sp,
+                fontFamily = FontFamily.SansSerif)
             val used = Formatter.formatFileSize(context, storage.usedBytes)
             val total = Formatter.formatFileSize(context, storage.totalBytes)
-            Text("$used / $total", style = MaterialTheme.typography.titleLarge)
-            LinearProgressIndicator(progress = { storage.usedFraction }, modifier = Modifier.fillMaxWidth())
+            Text("$used / $total", color = Color.White, fontSize = 26.sp,
+                fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif)
+            Spacer(Modifier.height(4.dp))
+            Box(Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(99.dp))
+                .background(Color(0xFF333A4D))) {
+                Box(Modifier.fillMaxWidth(storage.usedFraction.coerceIn(0f, 1f)).fillMaxHeight()
+                    .clip(RoundedCornerShape(99.dp)).background(Color(0xFF8AB4FF)))
+            }
         }
     }
 }
@@ -2068,15 +2093,28 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
         return
     }
 
-    Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+    Column(
+        Modifier.fillMaxSize().then(if (showGrid) Modifier.background(Color(0xFF0F0F12)) else Modifier),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
         if (showGrid) {
-            VexScreenHeader("Arquivos", onBack = onBack?.let { { goBack() } }) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(start = 16.dp, end = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (onBack != null) IconButton(onClick = { goBack() }) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar", tint = Color.White)
+                }
+                Text("Arquivos", modifier = Modifier.weight(1f).semantics { heading() },
+                    color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.SansSerif)
+                run {
                 IconButton(onClick = { searchAll = true }) {
-                    Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos")
+                    Icon(Icons.Filled.Search, contentDescription = "Buscar em Arquivos", tint = Color.White)
                 }
                 Box {
                     IconButton(onClick = { filesMenuOpen = true }) {
-                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos")
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Mais opções de arquivos", tint = Color.White)
                     }
                     DropdownMenu(expanded = filesMenuOpen, onDismissRequest = { filesMenuOpen = false }) {
                         DropdownMenuItem(
@@ -2085,6 +2123,7 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                             onClick = { filesMenuOpen = false; storageReviewStartsWithHealth = false; storageReviewOpen = true },
                         )
                     }
+                }
                 }
             }
         } else {
@@ -2102,9 +2141,9 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
             )
         }
         LazyColumn(
-            Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
+            Modifier.weight(1f).fillMaxWidth().widthIn(max = 560.dp),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(if (showGrid) 12.dp else 8.dp),
         ) {
             item(key = "tools") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -2219,7 +2258,25 @@ internal fun CompletedFilesScreen(onBack: (() -> Unit)? = null, isActive: Boolea
                 )
             }
             if (showGrid) item(key = "file-manager") {
-                VexNavigationRow(Icons.Filled.FolderOpen, "Gerenciador de arquivos") { fileManagerOpen = true }
+                Surface(
+                    onClick = { fileManagerOpen = true },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = Color(0xFF1A1A20),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("📁", fontSize = 20.sp, fontFamily = FontFamily.SansSerif)
+                        Text("Gerenciador de arquivos", modifier = Modifier.weight(1f),
+                            color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.SansSerif)
+                        Text("›", color = Color(0xFF888888), fontSize = 20.sp,
+                            fontFamily = FontFamily.SansSerif)
+                    }
+                }
             }
             if (initialized && !showGrid) items(visibleActiveVideos, key = { "file:${it.downloadId}" }) { row ->
                 val progress = row.progress
