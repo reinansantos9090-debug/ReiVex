@@ -15,6 +15,8 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
@@ -381,7 +383,7 @@ internal fun DownloadAdvancedScreen(onBack: () -> Unit, onFilters: () -> Unit) {
                     AdvancedDownloadFilter.entries.forEach { filter ->
                         val selected = remember(revision) { prefs.filters }
                         val checked = filter in selected
-                        ListItem(headlineContent = { Text(filter.label) },
+                        ListItem(headlineContent = { Text(filter.label) }, colors = androidx.compose.material3.ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer), modifier = Modifier.clip(RoundedCornerShape(16.dp)),
                             trailingContent = { Checkbox(checked, onCheckedChange = { active ->
                                 val current = prefs.filters
                                 if (active || current.size > 1) {
