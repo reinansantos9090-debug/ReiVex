@@ -96,7 +96,6 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.heading
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.Build as OutlinedBuild
@@ -152,6 +151,44 @@ private fun SettingsGroup.icon(): ImageVector = when (this) {
     SettingsGroup.BROWSER -> Icons.Outlined.OutlinedLanguage
     SettingsGroup.STORAGE -> Icons.Outlined.OutlinedFolder
     SettingsGroup.ABOUT, SettingsGroup.TOOLS -> Icons.Outlined.OutlinedInfo
+}
+
+/** Colored emoji from the approved Configurações mockup. */
+private fun SettingsGroup.emoji(): String = when (this) {
+    SettingsGroup.GENERAL -> "⚙️"
+    SettingsGroup.DOWNLOADS -> "⬇️"
+    SettingsGroup.BROWSER -> "🌐"
+    SettingsGroup.STORAGE -> "📁"
+    SettingsGroup.ABOUT -> "ℹ️"
+    SettingsGroup.TOOLS -> "⚙️"
+}
+
+private fun SettingsTarget.emoji(): String = when (this) {
+    SettingsTarget.APPEARANCE -> "🎨"
+    SettingsTarget.QUICK_TILES -> "⚡"
+    SettingsTarget.DOWNLOAD_DISPLAY -> "📋"
+    SettingsTarget.PROGRESS_OVERLAY -> "🪟"
+    SettingsTarget.VIDEO_PLAYER -> "🎬"
+    SettingsTarget.NOTIFICATIONS -> "🔔"
+    SettingsTarget.QUEUE -> "📥"
+    SettingsTarget.NETWORK -> "📶"
+    SettingsTarget.DOWNLOAD_PROXY -> "🛡️"
+    SettingsTarget.STATS -> "📊"
+    SettingsTarget.FOLDER -> "📁"
+    SettingsTarget.SMART -> "✨"
+    SettingsTarget.TORRENT -> "🧲"
+    SettingsTarget.TORRENT_SEARCH -> "🔎"
+    SettingsTarget.ADVANCED -> "🔧"
+    SettingsTarget.SITE_DISPLAY -> "🖥️"
+    SettingsTarget.ADS -> "🚫"
+    SettingsTarget.PRIVACY -> "🔒"
+    SettingsTarget.HTTPS_FIRST -> "🔐"
+    SettingsTarget.SPACE -> "💾"
+    SettingsTarget.CLEANUP -> "🧹"
+    SettingsTarget.TRANSFER_BACKUP -> "☁️"
+    SettingsTarget.FAVORITES_BACKUP -> "⭐"
+    SettingsTarget.ABOUT -> "ℹ️"
+    else -> "⚙️"
 }
 
 /** The same action has the same icon in the menu, search and submenu. */
@@ -288,7 +325,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         OutlinedTextField(
                             value = query,
                             onValueChange = { query = it.take(120); failure = null },
-                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                                 .focusRequester(searchFocus),
                             label = { Text("Buscar nas configurações") },
                             singleLine = true,
@@ -297,11 +334,11 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                             }),
                         )
                     }
-                    failure?.let { Text(it, Modifier.padding(20.dp), color = MaterialTheme.colorScheme.error,
+                    failure?.let { Text(it, Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.error,
                         style = MaterialTheme.typography.bodySmall) }
                     if (query.isBlank()) {
                         SettingsGroup.entries.filter { it != SettingsGroup.TOOLS }.forEach { item ->
-                            SettingsCategoryRow(item.icon(), item.label, item.preview) {
+                            SettingsCategoryRow(item.icon(), item.label, item.preview, emoji = item.emoji()) {
                                 failure = null
                                 if (item == SettingsGroup.ABOUT) open(SettingsTarget.ABOUT)
                                 else { returning = false; group = item }
@@ -309,9 +346,9 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         }
                     } else {
                         val results = findSettingsTargets(query)
-                        if (results.isEmpty()) Text("Nenhuma configuração encontrada.", Modifier.padding(20.dp),
+                        if (results.isEmpty()) Text("Nenhuma configuração encontrada.", Modifier.padding(vertical = 8.dp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                        results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
+                        results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description, emoji = item.emoji()) { open(item) } }
                     }
                 }
                 route.startsWith("group:") -> {
@@ -336,7 +373,7 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                             OutlinedTextField(
                                 value = browserQuery,
                                 onValueChange = { browserQuery = it.take(120); failure = null },
-                                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
                                     .focusRequester(searchFocus),
                                 label = { Text("Buscar configurações do navegador") },
                                 singleLine = true,
@@ -349,12 +386,12 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
                         if (isBrowser && browserQuery.isNotBlank()) {
                             val results = findBrowserSettingsTargets(browserQuery)
                             if (results.isEmpty()) Text("Nenhuma configuração do navegador encontrada.",
-                                Modifier.padding(20.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description) { open(item) } }
+                                Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            results.forEach { item -> SettingsFlatRow(item.icon(), item.title, item.description, emoji = item.emoji()) { open(item) } }
                         } else page.sections.forEach { section ->
                             SettingsSectionLabel(section.title)
                             section.targets.forEach { item ->
-                                SettingsFlatRow(item.icon(), item.title, item.description) { open(item) }
+                                SettingsFlatRow(item.icon(), item.title, item.description, emoji = item.emoji()) { open(item) }
                             }
                         }
                     }
@@ -387,7 +424,6 @@ private fun PlatformSettingsContent(onBack: () -> Unit, onTool: (Destination) ->
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsNavLayout(
     title: String,
@@ -400,58 +436,16 @@ internal fun SettingsNavLayout(
 ) {
     val legacy = LocalReiVexLegacyBrowserChrome.current
     val contentWidth = if (legacy) 760.dp else 520.dp
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (!legacy && largeHeader && !compactHeader && maxHeight >= 480.dp) {
-            val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-            Scaffold(
-                modifier = Modifier.fillMaxSize().nestedScroll(scrollBehavior.nestedScrollConnection),
-                containerColor = MaterialTheme.colorScheme.background,
-                contentWindowInsets = WindowInsets(0, 0, 0, 0),
-                topBar = {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        val currentTypography = MaterialTheme.typography
-                        val headingTypography = if (rootHeading) remember(currentTypography) {
-                            currentTypography.copy(headlineMedium = currentTypography.displaySmall)
-                        } else currentTypography
-                        MaterialTheme(typography = headingTypography) {
-                            LargeTopAppBar(
-                            modifier = Modifier.widthIn(max = contentWidth).fillMaxWidth(),
-                            title = { Text(title, modifier = Modifier.semantics { heading() }) },
-                            navigationIcon = {
-                                IconButton(onClick = onBack) {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Voltar")
-                                }
-                            },
-                            actions = headerActions,
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                            ),
-                            windowInsets = WindowInsets(0, 0, 0, 0),
-                            scrollBehavior = scrollBehavior,
-                            expandedHeight = TopAppBarDefaults.LargeAppBarExpandedHeight + if (rootHeading) 24.dp else 0.dp,
-                            )
-                        }
-                    }
-                },
-            ) { inner ->
-                Box(Modifier.fillMaxSize().padding(inner), contentAlignment = Alignment.TopCenter) {
-                    Column(
-                        Modifier.widthIn(max = contentWidth).fillMaxSize()
-                            .verticalScroll(rememberScrollState()).padding(bottom = 24.dp),
-                        content = content,
-                    )
-                }
-            }
-        } else {
-            Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
-                    SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
-                }
-                Column(Modifier.weight(1f).widthIn(max = contentWidth).fillMaxWidth()
-                    .verticalScroll(rememberScrollState()).padding(bottom = 24.dp), content = content)
-            }
+    Column(Modifier.fillMaxSize().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.widthIn(max = contentWidth).fillMaxWidth()) {
+            SettingsHeader(title, onBack = onBack, compact = compactHeader, actions = headerActions)
         }
+        Column(
+            Modifier.weight(1f).widthIn(max = contentWidth).fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = if (legacy) 0.dp else 16.dp, bottom = 24.dp),
+            content = content,
+        )
     }
 }
 
