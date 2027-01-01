@@ -442,7 +442,7 @@ internal fun SettingsNavLayout(
         Column(
             Modifier.weight(1f).widthIn(max = contentWidth).fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(start = if (legacy) 0.dp else 16.dp, end = if (legacy) 0.dp else 16.dp, bottom = 24.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = 24.dp),
             content = content,
         )
     }
